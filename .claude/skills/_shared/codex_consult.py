@@ -16,9 +16,17 @@ stays diagnosable after the fact. With neither ``--prompt-file`` nor
 ``--prompt-stdin``, the prompt is read from the label's conventional path,
 ``.claude/logs/codex/prompt-{label}.md``.
 
-``--sandbox`` defaults to ``danger-full-access``, the same value
-``.codex/config.toml`` sets, so the access Codex has does not depend on
-whether it was reached through this wrapper or directly. The flag is still
+Model and effort come from the Codex plug-in profile
+``.claude/skills/codex-system/cli.json``, resolved per call by
+``model_resolver.py``: the newest model of the profile's family (``--top``
+selects the profile's top family, ``--family`` names one explicitly) and the
+profile's reasoning effort, clamped to what that model offers. No model
+version is pinned anywhere. Per-call flags beat the ``CODEX_MODEL`` pin, which
+beats the profile (``--model`` > ``--family``/``--top`` > ``CODEX_MODEL`` >
+profile family). The payload reports how the model was chosen
+(``model_source``, ``catalog_source``, ``warnings``).
+
+``--sandbox`` defaults to the profile's ``codex.default_sandbox``. The flag is
 sent explicitly on every call, so what was granted is readable in the command
 rather than inherited from a config file, and ``--sandbox read-only`` remains
 the right choice for planning and review consultations.
@@ -33,17 +41,22 @@ Usage:
     python3 codex_consult.py --prompt-file prompt.txt --label design-review
     python3 codex_consult.py --label design-review   # reads prompt-design-review.md
     echo "Objective: ..." | python3 codex_consult.py --prompt-stdin
-    python3 codex_consult.py --prompt-file p.txt --config model_reasoning_effort=low
+    python3 codex_consult.py --prompt-file p.txt --effort low
+    python3 codex_consult.py --prompt-file p.txt --top   # the top-tier family
     python3 codex_consult.py --prompt-file p.txt --sandbox read-only  # review call
     python3 codex_consult.py --prompt-file p.txt --caller general-purpose-opus
 
 Exit codes:
     0  codex exec exited 0 and its output was saved and verified
     1  bad args (both prompt sources, unreadable prompt file, bad --cwd,
-       unparseable --now)
-    2  codex CLI not found on PATH
-    3  codex exec exited non-zero or timed out, or a log file could not be
-       written, created, or verified
+       unparseable --now, --model with --family/--top, --family with --top,
+       --effort with a --config effort override, an invalid --model, --family,
+       --effort or $CODEX_MODEL)
+    2  codex CLI not found on PATH, or the codex plug-in profile
+       (.claude/skills/codex-system/cli.json) is missing or invalid
+    3  codex exec exited non-zero or timed out, a log file could not be
+       written, created, or verified, or an explicit --family could not be
+       resolved
 """
 
 import argparse
@@ -54,25 +67,23 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
 import edit_provenance
+import model_resolver
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
 
-DEFAULT_MODEL = "gpt-5.6-sol"
 DEFAULT_TIMEOUT = 600
 SANDBOX_CHOICES = ["read-only", "workspace-write", "danger-full-access"]
-# The wrapper's default is the project's default: `.codex/config.toml` sets
-# `sandbox_mode = "danger-full-access"`, and a wrapper that quietly substituted
-# something stricter meant the granted access depended on which of the two
-# paths a caller took. The flag is still always sent explicitly, so the value
-# in force is visible in the call rather than inherited from a config file.
-DEFAULT_SANDBOX = "danger-full-access"
+CODEX_CLI_ID = "codex"
+MODEL_SOURCE_FLAG = "flag"
+MODEL_SOURCE_ENV = "env"
 LABEL_RE = re.compile(r"^[a-z0-9-]+$")
-INSTALL_HINT = "install with `npm install -g @openai/codex@latest`"
 
 # --config KEY=VALUE overrides forwarded to codex. Keys are constrained to the
 # dotted-identifier shape codex itself uses, and the two keys that decide what
@@ -93,6 +104,20 @@ EXIT_OK = 0
 EXIT_BAD_ARGS = 1
 EXIT_NOT_FOUND = 2
 EXIT_FAILED = 3
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """How this call's model and effort were chosen, ready for the payload."""
+
+    model: str | None  # None => no --model flag is sent
+    family: str | None
+    effort: str | None
+    model_source: str  # "flag" | "env" | "resolved" | "cli-default"
+    catalog_source: str | None  # None when the catalog was not consulted
+    warnings: tuple[str, ...]
+    cache_file: str | None
+    error: str | None
 
 
 def _emit(obj: dict) -> None:
@@ -234,17 +259,108 @@ def validate_config_overrides(overrides: list[str]) -> str | None:
     return None
 
 
+def _matching(pattern: re.Pattern[str], what: str) -> Callable[[str], str]:
+    """Build an argparse ``type=`` that accepts only strings fully matching."""
+
+    def convert(value: str) -> str:
+        if not pattern.fullmatch(value):
+            raise argparse.ArgumentTypeError(
+                f"{what} must match {pattern.pattern}, got {value!r}"
+            )
+        return value
+
+    return convert
+
+
+def _caller_config_value(overrides: list[str], key: str) -> str | None:
+    """Return the value of the last ``--config KEY=...`` for *key*, if any."""
+    found: str | None = None
+    for override in overrides:
+        name, _, value = override.partition("=")
+        if name == key:
+            found = value
+    return found
+
+
 def _not_found_report(
-    model: str, sandbox: str, write_access: bool, detail: str
+    choice: ModelChoice | None,
+    sandbox: str,
+    write_access: bool,
+    detail: str,
+    install_hint: str,
+    warnings: tuple[str, ...] = (),
 ) -> dict:
     """Build the JSON payload for the two ways codex-missing can surface."""
     return {
         "ok": False,
-        "error": f"{detail}; {INSTALL_HINT}",
-        "model": model,
+        "error": f"{detail}; {install_hint}",
+        "model": choice.model if choice else None,
+        "family": choice.family if choice else None,
+        "effort": choice.effort if choice else None,
+        "model_source": choice.model_source if choice else None,
         "sandbox": sandbox,
         "write_access": write_access,
+        "warnings": list(warnings),
     }
+
+
+def choose_model(
+    args: argparse.Namespace,
+    profile: model_resolver.Profile,
+    now: datetime,
+    env_model: str | None,
+    caller_effort: str | None,
+) -> ModelChoice:
+    """Apply the precedence ``--model`` > ``--family``/``--top`` > env > profile.
+
+    Only the last two reach the catalog through ``model_resolver``; ``--model``
+    and ``$CODEX_MODEL`` are used verbatim, without consulting it.
+    """
+    policy = profile.model_policy
+    requested_effort = args.effort or policy.effort
+    if args.model is not None:
+        return ModelChoice(
+            args.model, None, requested_effort, MODEL_SOURCE_FLAG, None, (), None, None
+        )
+    if env_model and args.family is None and not args.top:
+        warning = (
+            f"model pinned by CODEX_MODEL={env_model}; "
+            f"unset it to use the newest {policy.family}"
+        )
+        return ModelChoice(
+            env_model,
+            None,
+            requested_effort,
+            MODEL_SOURCE_ENV,
+            None,
+            (warning,),
+            None,
+            None,
+        )
+    resolution = model_resolver.resolve_model(
+        profile,
+        args.project_root,
+        now,
+        family=args.family,
+        top=args.top,
+        effort=caller_effort or args.effort,
+    )
+    warnings = resolution.warnings
+    if caller_effort is not None:
+        # The caller's --config effort is forwarded verbatim, so a clamp
+        # warning computed for the profile effort would describe a value that
+        # is never sent.
+        warnings = tuple(w for w in warnings if not w.startswith("effort '"))
+    return ModelChoice(
+        resolution.model,
+        resolution.family,
+        resolution.effort,
+        resolution.model_source,
+        resolution.catalog_source,
+        warnings,
+        resolution.cache_file,
+        resolution.error,
+    )
 
 
 def main() -> int:  # noqa: C901 — single-function CLI entry point
@@ -280,13 +396,48 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     parser.add_argument(
         "--sandbox",
         choices=SANDBOX_CHOICES,
-        default=DEFAULT_SANDBOX,
-        help=f"Codex sandbox mode (default: {DEFAULT_SANDBOX}, matching .codex/config.toml). Pass --sandbox read-only for planning and review calls.",
+        default=None,
+        help=(
+            "Codex sandbox mode (default: the plug-in profile's "
+            "codex.default_sandbox). Pass --sandbox read-only for planning and "
+            "review calls."
+        ),
     )
     parser.add_argument(
         "--model",
+        type=_matching(model_resolver.MODEL_ID_RE, "--model"),
         default=None,
-        help="Defaults to $CODEX_MODEL, else gpt-5.6-sol",
+        help=(
+            "Use exactly this model id for this call, skipping the catalog. "
+            "Cannot be combined with --family or --top."
+        ),
+    )
+    parser.add_argument(
+        "--family",
+        type=_matching(model_resolver.FAMILY_RE, "--family"),
+        default=None,
+        help=(
+            "Resolve the newest model of this family instead of the profile's "
+            "family. Fails (exit 3) when the catalog has no such family."
+        ),
+    )
+    parser.add_argument(
+        "--top",
+        action="store_true",
+        help=(
+            "Resolve the newest model of the profile's top_family. Falls back "
+            "to the profile family, with a warning, when the catalog lacks it."
+        ),
+    )
+    parser.add_argument(
+        "--effort",
+        type=_matching(model_resolver.EFFORT_RE, "--effort"),
+        default=None,
+        help=(
+            "Reasoning effort for this call (default: the profile's effort; "
+            "clamped to what the resolved model offers). Cannot be combined "
+            "with a --config override of the effort key."
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -312,7 +463,7 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         metavar="KEY=VALUE",
         help=(
             "Forward a codex --config override (repeatable), e.g. "
-            "model_reasoning_effort=low. Sandbox and approval keys are refused."
+            "hide_agent_reasoning=true. Sandbox and approval keys are refused."
         ),
     )
     parser.add_argument(
@@ -386,22 +537,115 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     else:
         prompt = sys.stdin.read()
 
+    # --- Per-call model flags must not contradict each other ---
+    if args.model is not None and (args.family is not None or args.top):
+        _emit({"ok": False, "error": "--model cannot be combined with --family/--top"})
+        return EXIT_BAD_ARGS
+    if args.family is not None and args.top:
+        _emit({"ok": False, "error": "--family cannot be combined with --top"})
+        return EXIT_BAD_ARGS
     # An empty CODEX_MODEL is treated as unset: codex rejects an empty --model,
-    # and an exported-but-blank variable is a common shell accident.
-    env_model = os.environ.get("CODEX_MODEL") or DEFAULT_MODEL
-    model = args.model if args.model is not None else env_model
-    sandbox = args.sandbox
+    # and an exported-but-blank variable is a common shell accident. Per-call
+    # flags beat it, so it is only validated when it would actually be used.
+    env_model = os.environ.get("CODEX_MODEL") or None
+    per_call_model = args.model is not None or args.family is not None or args.top
+    if (
+        env_model is not None
+        and not per_call_model
+        and not model_resolver.MODEL_ID_RE.fullmatch(env_model)
+    ):
+        _emit(
+            {
+                "ok": False,
+                "error": "CODEX_MODEL must match "
+                f"{model_resolver.MODEL_ID_RE.pattern}, got {env_model!r}",
+            }
+        )
+        return EXIT_BAD_ARGS
+
+    # --- The codex plug-in profile decides sandbox, model policy and config ---
+    try:
+        profile = model_resolver.find_profile(project_root, CODEX_CLI_ID)
+    except model_resolver.ProfileNotFoundError:
+        _emit(
+            {
+                "ok": False,
+                "error": (
+                    'codex plug-in not installed: no .claude/skills/*/cli.json with "cli": '
+                    f'"codex" under {project_root.as_posix()}; restore '
+                    ".claude/skills/codex-system/ or use the claude-only edition"
+                ),
+            }
+        )
+        return EXIT_NOT_FOUND
+    except model_resolver.ProfileError as exc:
+        _emit({"ok": False, "error": f"codex plug-in profile invalid: {exc}"})
+        return EXIT_NOT_FOUND
+    codex_options = profile.codex
+    if codex_options is None:
+        _emit(
+            {
+                "ok": False,
+                "error": "codex plug-in profile invalid: "
+                f"{profile.path.as_posix()} has no codex section",
+            }
+        )
+        return EXIT_NOT_FOUND
+    caller_effort = _caller_config_value(args.config, codex_options.effort_config_key)
+    if args.effort is not None and caller_effort is not None:
+        _emit(
+            {
+                "ok": False,
+                "error": f"--effort cannot be combined with --config "
+                f"{codex_options.effort_config_key}=...; pass only one",
+            }
+        )
+        return EXIT_BAD_ARGS
+
+    sandbox = args.sandbox or codex_options.default_sandbox
     write_access = sandbox != "read-only"
     caller = args.caller or os.environ.get("ORCHESTRA_CALLER") or None
 
     # --- codex must be resolvable on PATH before we attempt to run it ---
-    if shutil.which("codex") is None:
+    # This precedes model resolution so an invalid invocation never spawns a
+    # catalog call.
+    if shutil.which(profile.executable) is None:
         _emit(
             _not_found_report(
-                model, sandbox, write_access, "codex CLI not found on PATH"
+                None,
+                sandbox,
+                write_access,
+                "codex CLI not found on PATH",
+                profile.install_hint,
             )
         )
         return EXIT_NOT_FOUND
+
+    # --- Choose the model and effort (may consult the catalog) ---
+    # Done before the edit snapshot so the catalog cache it may write is never
+    # attributed to Codex.
+    choice = choose_model(args, profile, now, env_model, caller_effort)
+    if choice.error is not None:
+        _emit(
+            {
+                "ok": False,
+                "exit_code": None,
+                "model": choice.model,
+                "family": choice.family,
+                "effort": choice.effort,
+                "model_source": choice.model_source,
+                "catalog_source": choice.catalog_source,
+                "caller": caller,
+                "label": args.label,
+                "sandbox": sandbox,
+                "write_access": write_access,
+                "artifacts": [choice.cache_file] if choice.cache_file else [],
+                "warnings": list(choice.warnings),
+                "error": choice.error,
+            }
+        )
+        return EXIT_FAILED
+    effective_effort = caller_effort if caller_effort is not None else choice.effort
 
     # --- Reserve the log stem before spending a Codex call on it ---
     mkdir_error = _guarded_mkdir(logs_dir)
@@ -433,9 +677,25 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         return EXIT_FAILED
 
     cwd = args.cwd if args.cwd is not None else project_root
-    argv = ["codex", "exec", "--model", model, "--sandbox", sandbox]
+    argv = [profile.executable, "exec"]
+    if choice.model is not None:
+        argv.extend(["--model", choice.model])
+    argv.extend(["--sandbox", sandbox])
     if args.skip_git_repo_check:
         argv.append("--skip-git-repo-check")
+    # Profile config defaults yield to anything the caller passed for the key;
+    # a caller's own effort override is forwarded verbatim, last.
+    caller_keys = {override.partition("=")[0] for override in args.config}
+    wrapper_config: list[tuple[str, str]] = []
+    if caller_effort is None and effective_effort is not None:
+        wrapper_config.append((codex_options.effort_config_key, effective_effort))
+    wrapper_config.extend(
+        (key, value)
+        for key, value in codex_options.config_defaults
+        if key not in caller_keys
+    )
+    for key, value in wrapper_config:
+        argv.extend(["--config", f"{key}={value}"])
     for override in args.config:
         argv.extend(["--config", override])
     # The prompt is always the final argv element and is never shell-expanded.
@@ -475,7 +735,12 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         # above and this call, or the resolved entry was not executable.
         _emit(
             _not_found_report(
-                model, sandbox, write_access, f"codex CLI not found: {exc}"
+                choice,
+                sandbox,
+                write_access,
+                f"codex CLI not found: {exc}",
+                profile.install_hint,
+                choice.warnings,
             )
         )
         return EXIT_NOT_FOUND
@@ -493,6 +758,8 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         if write_failure is None:
             stderr_file = _repo_relative(stderr_path, project_root)
             artifacts.append(stderr_file)
+    if choice.cache_file is not None:
+        artifacts.append(choice.cache_file)
     # Saving the answer is verified, not assumed: a truncated or replaced
     # response file must not be reported as a successful consult.
     response_verified = False
@@ -510,7 +777,11 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         {
             "ok": ok,
             "exit_code": exit_code,
-            "model": model,
+            "model": choice.model,
+            "family": choice.family,
+            "effort": effective_effort,
+            "model_source": choice.model_source,
+            "catalog_source": choice.catalog_source,
             "caller": caller,
             "label": args.label,
             "sandbox": sandbox,
@@ -525,6 +796,7 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             "response_chars": len(stdout_text),
             "response_head": stdout_text[:400],
             "artifacts": artifacts,
+            "warnings": list(choice.warnings),
             "error": error,
         }
     )

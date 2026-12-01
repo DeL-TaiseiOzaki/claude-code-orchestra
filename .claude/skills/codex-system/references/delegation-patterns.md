@@ -35,7 +35,7 @@ Task received
 
 ## Execution Examples by Pattern
 
-Each pattern: write the prompt body to a file, then call the wrapper (`.claude/skills/_shared/codex_consult.py`; see `../SKILL.md` for flags, JSON result, and exit codes). Reasoning effort follows the project's `.codex/config.toml` default (`model_reasoning_effort = "xhigh"`); override it per call with `--config model_reasoning_effort=<low|medium|high|xhigh>`.
+Each pattern: write the prompt body to a file, then call the wrapper (`.claude/skills/_shared/codex_consult.py`; see `../SKILL.md` for flags, JSON result, and exit codes). Reasoning effort follows the Codex plug-in profile (`.claude/skills/codex-system/cli.json`, default `xhigh`); override it per call with `--effort <low|medium|high|xhigh>`.
 
 ### Pattern 1: Architecture Review
 

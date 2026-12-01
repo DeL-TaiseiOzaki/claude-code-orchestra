@@ -12,7 +12,8 @@ Claude Code (Orchestrator) ─┬─ Sonnet Subagents (Routine Implementation)
 
 ## Quick Start
 
-Confirm that both AI CLIs are installed and authenticated first:
+Confirm that Claude Code and Codex CLI are installed and authenticated first
+(Antigravity is optional, see Prerequisites):
 
 ```bash
 claude --version && codex --version
@@ -88,10 +89,17 @@ npm install -g @openai/codex
 codex login
 ```
 
+### Antigravity CLI (Optional)
+
+Antigravity is a second peer executor, reached through
+`.claude/skills/_shared/cli_consult.py --cli antigravity`. Install the CLI so
+that `agy` is on `PATH`. Without it the
+template works as before; only the Antigravity route is unavailable.
+
 ### System Tools
 
-The installer and updater require `git` and standard Unix shell tools. Template
-updates additionally require `rsync`.
+The installer and updater require `git` and standard Unix shell tools; the
+wrappers and helper scripts require `python3`. `rsync` is not required.
 
 ### Codex Plugin for Claude Code (Optional)
 
@@ -129,7 +137,58 @@ Confirm versions afterward:
 claude --version && codex --version
 ```
 
-The Codex model is centralized in `.claude/settings.json` (`env.CODEX_MODEL`), which every `${CODEX_MODEL:-...}` reference resolves to. `.codex/config.toml` (`model` + `model_reasoning_effort = "xhigh"`) must be kept in sync — `scripts/check.sh` verifies coherence between the two. To always use the latest model, bump that single value (currently `gpt-5.6-sol`) — no need to edit individual skill files. The `${CODEX_MODEL:-...}` fallback is just a default for when the env var is unset. Note: `update.sh` never auto-merges `.claude/settings.json` — downstream users must bump `env.CODEX_MODEL` manually after reviewing the Phase 5 diff.
+### Models
+
+No model version is pinned anywhere in this repository. Each external CLI
+declares a version-free policy (a model family and a reasoning effort) in its
+plug-in profile, and the wrappers resolve the newest model of that family from
+the CLI's own model catalog on every call, so a new model release needs no edit
+here.
+
+| CLI | Default family | Default effort | Top family (`--top`) |
+|-----|----------------|----------------|----------------------|
+| Codex (`codex_consult.py`) | `sol` | `xhigh` | `astra` |
+| Antigravity (`cli_consult.py --cli antigravity`) | `neon` | `high` | `carbon` |
+
+The effort is clamped to what the resolved model offers. Antigravity model ids
+embed the effort, so the wrapper picks the id with the requested effort.
+
+See what a call would use, without running the CLI:
+
+```bash
+python3 .claude/skills/_shared/model_resolver.py --cli codex
+python3 .claude/skills/_shared/model_resolver.py --cli antigravity --top
+```
+
+The JSON shows `model`, `family`, `effort`, where the catalog came from
+(`catalog_source`), and any `warnings`. The catalog is cached for a few hours
+under `.claude/logs/model-cache/` (git-ignored); `model_resolver.py --refresh`
+forces a fetch.
+
+Per-call overrides on both wrappers, in order of precedence:
+
+1. `--model ID` uses exactly that id and skips the catalog.
+2. `--family F` or `--top` selects a family (`--top` is the profile's top
+   family). They cannot be combined with `--model` or with each other.
+3. `--effort E` overrides the effort. For Codex it cannot be combined with a
+   caller `--config model_reasoning_effort=...`; for Antigravity it cannot be
+   combined with `--model`.
+
+Codex additionally honors the `CODEX_MODEL` environment variable below the
+per-call flags and above the profile family. If the catalog cannot be reached,
+a stale cache is used; with no cache the model flag is omitted and the CLI runs
+its own default model, with a warning in the result. An explicit `--family`
+that cannot be resolved fails the call instead.
+
+Older installations carry `env.CODEX_MODEL` in `.claude/settings.json`. It
+still works: Codex runs on that exact model, and every call reports a warning
+that the model is pinned. Remove the key to follow the newest `sol` again.
+`install.sh` and `update.sh` print the same warning and never edit
+`.claude/settings.json`.
+
+Interactive `codex` in this repository no longer receives project defaults
+(effort, reasoning summary, web search); the wrapper sends them on every call.
+Set your own defaults in `~/.codex/config.toml` if you want them interactively.
 
 Claude subagent routing is explicit in `.claude/agents/`: `general-purpose-sonnet`
 and `general-purpose-opus` pin their own model aliases in frontmatter. Unspecified
@@ -139,6 +198,39 @@ subagents default to Sonnet through `.claude/settings.json`
 Peer CLI agents are reached through `.claude/skills/_shared/cli_consult.py`,
 which supports Claude Code (`--cli claude`) and Antigravity (`--cli
 antigravity`, headless `agy -p`). Gemini CLI support was removed.
+
+### CLI Plug-ins
+
+Each external CLI is a self-contained plug-in directory under
+`.claude/skills/<cli>-system/`:
+
+```
+.claude/skills/codex-system/          SKILL.md  cli.json
+.claude/skills/antigravity-system/    SKILL.md  cli.json
+```
+
+`SKILL.md` tells callers how to use the CLI; `cli.json` is the machine-readable
+profile the wrappers and `model_resolver.py` read (executable name, wrapper,
+model family and effort, top family, and per-CLI flags). The template ships no
+`.agents/`, `.codex/`, or `.gemini/` directory; a project may still keep its own
+files in those native folders.
+
+- **Add a CLI**: create `.claude/skills/<cli>-system/` with a `SKILL.md` and a
+  `cli.json` that uses the headless wrapper `cli_consult.py` (the `headless`
+  section describes how to call it), then run
+  `python3 .claude/skills/_shared/model_resolver.py --check-profiles` to
+  validate every profile. Unknown keys are errors, so typos fail loudly.
+- **Remove a CLI**: delete its `<cli>-system/` directory. For Codex,
+  `codex_consult.py` then exits with code 2 and a message that the plug-in is not
+  installed; no other skill changes.
+- **Known limits**: `scripts/update.sh` replaces the template's own skill
+  directories wholesale, so it restores a shipped plug-in you deleted. A plug-in
+  you added yourself (a directory under `.claude/skills/` that the template does
+  not ship and that contains a `cli.json`) is carried over unchanged and listed
+  in the update summary; other project-added skill directories are not
+  preserved. Antigravity `--read-only` maps to `--mode plan`, which is enforced by
+  policy rather than a sandbox, so the wrapper fails a read-only call that
+  recorded any edit.
 
 ## Architecture
 
@@ -165,7 +257,7 @@ below is a non-normative overview of the default setup.
 │  │                       │                              │   │
 │  │  ┌────────────────────┴─────────────────────────┐    │   │
 │  │  │ Tier 2 — Sol                                 │    │   │
-│  │  │ Codex CLI  (gpt-5.6-sol, effort xhigh)      │    │   │
+│  │  │ Codex CLI  (newest sol, effort xhigh)       │    │   │
 │  │  │ → Design, planning, complex code, debugging  │    │   │
 │  │  └──────────────────────────────────────────────┘    │   │
 │  │                       │                              │   │
@@ -193,9 +285,9 @@ still runs the acceptance checks and inspects the diff.
 ## Directory Structure
 
 `.claude/` is the physical source for the agent runtime: rules, skills, agent
-definitions, hooks, project documents, and state. `.agents/` (Antigravity) and
-`.codex/` (Codex) are each a runtime's native directory and hold exactly one
-thing — that runtime's entry contract. Every shared document lives under
+definitions, hooks, project documents, and state. The template ships no
+`.agents/`, `.codex/`, or `.gemini/` directory: each external CLI is a plug-in
+under `.claude/skills/<cli>-system/`. Every shared document lives under
 `.claude/` and is referenced by path, never copied. Nothing in the layout is
 reached through a symlink.
 
@@ -215,40 +307,35 @@ reached through a symlink.
 │   ├── STATE.md                 # Main agent, repository identity, and working state
 │   ├── agents/                  # Subagent definitions, auto-discovered by Claude Code
 │   ├── skills/                  # Workflow skills and deterministic helpers
-│   │   └── _shared/             # Bundled runtime: helpers every skill may depend on
+│   │   ├── _shared/             # Bundled runtime: wrappers, model_resolver.py, and helpers every skill may depend on
+│   │   ├── codex-system/        # Codex plug-in: SKILL.md + cli.json profile
+│   │   └── antigravity-system/  # Antigravity plug-in: SKILL.md + cli.json profile
 │   ├── hooks/                   # Hook implementations
 │   ├── rules/                   # Policy: delegation, tiers, CLI, coding, testing, security, state
 │   ├── docs/                    # INDEX.md registry, change_main.md runbook, design, research, reviews
 │   ├── logs/                    # Runtime logs (git-ignored)
 │   └── checkpoints/             # Session checkpoints (git-ignored)
 │
-├── .agents/                     # Antigravity's native directory
-│   └── AGENTS.md                # Antigravity adapter: headless behaviour and limits
-│
-├── .codex/                      # Codex's native directory
-│   ├── AGENTS.md                # Codex adapter: model config, sandbox discipline, enabled skills
-│   └── config.toml              # Native configuration (never overwritten); skills point to .claude/skills/
-│
 ├── tests/                      # Contract tests for the template's own scripts and docs
 │
 └── scripts/
-    ├── check.sh                # Contract, bootstrap, model, and tier coherence checker
+    ├── check.sh                # Contract, bootstrap, version-free model policy, plug-in profile, and tier coherence checker
     ├── install.sh              # Conflict-aware installer for existing projects
     └── update.sh               # Template update script
 ```
 
 Every CLI runtime auto-loads root `AGENTS.md`, which is self-contained: response
 structure, handoff rules, how to call another CLI as a subagent, and the
-completion-verification guardrails are all in the file that gets loaded. From
-there each runtime reads its own short adapter (`.codex/AGENTS.md`,
-`.agents/AGENTS.md`) only for what is specific to it. No `CLAUDE.md` exists:
-Claude Code loads `AGENTS.md` only when none is found. Nothing a delegated run depends on sits behind a pointer.
+completion-verification guardrails are all in the file that gets loaded. What is
+specific to one CLI lives in its plug-in (`.claude/skills/<cli>-system/`). No
+`CLAUDE.md` exists: Claude Code loads `AGENTS.md` only when none is found.
+Nothing a delegated run depends on sits behind a pointer.
 
 ### Stabilizing Codex Integration
 
 - Use templates from `@.claude/docs/CODEX_HANDOFF_PLAYBOOK.md` to standardize requests to Codex
 - `.claude/rules/codex-delegation.md` defines the "Codex-first delegation" policy and exception conditions
-- `.codex/config.toml` uses `approval_policy = "never"` to prevent blocking in non-interactive flows, and `sandbox_mode = "danger-full-access"` for unrestricted execution
+- `codex exec` runs with `approval_policy` `never` (its default), so it never blocks in non-interactive flows, and the wrapper sends `--sandbox danger-full-access` for unrestricted execution unless the caller opts into `--sandbox read-only`
 - The shared wrappers default to the same unrestricted access rather than being quietly stricter than the CLI they wrap, so what an agent may touch does not depend on which path reached it. `--sandbox read-only` (Codex) and `--read-only` (`cli_consult.py`) remain explicit opt-ins for planning and review calls
 - Since nothing confines a delegated run, every wrapper call is bracketed by `.claude/skills/_shared/edit_provenance.py` and records the files it created, changed, or deleted — with `caller` and `label` — to `.claude/logs/cli-tools.jsonl`. That log is how you answer "which subagent changed this?"
 
@@ -472,20 +559,42 @@ rm -rf "$template_dir"
 - `.claude/STATE.md`, project design/research, logs, and checkpoints are
   preserved. Legacy 2/3-zone `AGENTS.md` or `CLAUDE.md` state is migrated into
   `.claude/STATE.md` before the bootstrap is replaced.
-- Only template-owned runtime subdirectories are atomically synced. Legacy
-  runtime paths under `.agents/` and `.codex/` are removed.
+- Template-owned content lives under `.claude/` plus root `AGENTS.md`; only the
+  template-owned runtime subdirectories are atomically synced.
 - Real legacy `.agents/{docs,logs,checkpoints}` data and `.agents/STATE.md` are
   moved to `.claude/`; collisions are backed up before missing files are merged.
+- Files that earlier template versions shipped under `.agent/`, `.agents/`,
+  `.codex/`, and `.gemini/` are removed one file at a time, and only when their
+  content is byte-identical to a version the template shipped (a symlink only
+  when its target matches); emptied directories are pruned. Anything you edited
+  or created yourself in those folders is kept, with a warning and an entry in
+  the summary under `Kept legacy paths (review manually):`. Nothing is deleted
+  recursively.
+- An edited `.codex/config.toml` is kept. The template no longer manages it:
+  Codex applies it only to trusted projects, and keys earlier templates shipped
+  (`verbosity`, `[features] skills`, `[[skills.config]]`) are invalid, so check
+  it with `codex exec --strict-config`.
 - Known legacy `.agents/hooks/` and `.agents/logs/` references in Claude
   settings are migrated to `.claude/`; other settings differences still require
   manual review.
-- `.claude/settings.json` and `.codex/config.toml` are never overwritten; both only show a diff (manual merge required)
+- `.claude/settings.json` is never overwritten or edited; the update only shows a
+  diff (manual merge required). If it still sets `env.CODEX_MODEL`, the update
+  prints a warning that Codex stays pinned to that model until you remove it.
 - The installed template version is stored in `.claude/orchestra-version`; a downstream project's root `VERSION` is never modified
 - If the update modifies `scripts/update.sh` itself (e.g. a new version adds
   template directories such as `.claude/rules/`), **run `./scripts/update.sh` a second
   time** — the first run still uses the old script's sync list. Newer scripts
   print a reminder when this applies (updating from v0.2.0 does not, so run
   twice when upgrading to v0.3.0)
+
+**Upgrading from v1.0.0 or earlier:** the first `./scripts/update.sh` run still
+executes your old updater, which deletes `.gemini/` (and, in v1.0.0, also
+`.agents/{workflows,rules,skills,agents,hooks}/` and `.codex/skills/`) wholesale
+before it replaces itself. If you keep your own files there, commit them first,
+or download the new `scripts/update.sh` from `main` over the old one before
+running it. Run the updater a second time when it says it updated itself: that
+run removes only the `.agents/`, `.codex/` and `.gemini/` files the template
+shipped and you left unchanged, and lists everything it kept.
 
 ### Tech Stack
 

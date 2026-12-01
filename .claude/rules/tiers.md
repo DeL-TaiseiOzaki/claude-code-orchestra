@@ -17,6 +17,8 @@ and referenced by skills, rules, and configuration.
   `.claude/STATE.md`.
 - **Default executor models**: Claude models configured through
   `.claude/settings.json`.
+- **Peer CLI executor**: Antigravity (`.claude/skills/antigravity-system/`),
+  newest `neon` model at `high`; `--top` selects `carbon`.
 - **Tier-1 norm**: Implementation-work subagents run on Sonnet; research and
   large-scale analysis subagents stay on Opus (1M context window).
 
@@ -26,16 +28,18 @@ and referenced by skills, rules, and configuration.
 - **Selection criteria**: Multi-file changes with behavior impact, architecture
   decisions, complex algorithms, root-cause-unknown debugging.
 - **Permission boundary**: Full filesystem and network access by default (no
-  sandbox) (`sandbox_mode = "danger-full-access"` in `.codex/config.toml`);
-  `approval_policy` stays `"never"`. Callers doing planning/review/analysis
-  should still pass an explicit `--sandbox read-only`.
+  sandbox): `codex_consult.py` sends `--sandbox danger-full-access` unless the
+  caller passes `--sandbox read-only`; `approval_policy` stays `"never"` (the
+  `codex exec` default). Callers doing planning/review/analysis should still
+  pass an explicit `--sandbox read-only`.
 - **Inputs**: Shared orchestration context plus a structured prompt following
   the Prompt Contract
   (`.claude/rules/codex-delegation.md` section "Prompt Contract").
 - **Outputs**: Structured response (TL;DR / Analysis / Plan / Patch Strategy /
   Validation / Risks); file patches; validation commands.
-- **Model**: Codex CLI model (`CODEX_MODEL` env in `.claude/settings.json`,
-  mirrored in `.codex/config.toml`).
+- **Model**: Newest model of the Codex plug-in's family `sol` at effort
+  `xhigh`, resolved per call from `.claude/skills/codex-system/cli.json`;
+  `--top` selects the top family `astra`.
 - **Guardrails**: See root `AGENTS.md` section "Guardrails (Completion Verification)".
 
 ## Tier 3 -- `fable` (Rare Escalation / Final Authority)

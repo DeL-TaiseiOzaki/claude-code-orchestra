@@ -1,0 +1,27 @@
+{
+  "models": [
+    {
+      "slug": "gpt-6.2-sol",
+      "display_name": "Sol 6.2",
+      "visibility": "list",
+      "supported_reasoning_levels": [
+        {"effort": "low"},
+        {"effort": "medium"},
+        {"effort": "high"},
+        {"effort": "xhigh"}
+      ]
+    },
+    {
+      "slug": "gpt-6.2-terra",
+      "display_name": "Terra 6.2",
+      "visibility": "list",
+      "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]
+    },
+    {
+      "slug": "gpt-6.2-luna",
+      "display_name": "Luna 6.2",
+      "visibility": "list",
+      "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]
+    }
+  ]
+}

@@ -5,8 +5,7 @@
 | Directory  | Owns                                                                          |
 |------------|-------------------------------------------------------------------------------|
 | `.claude/` | Main agent runtime: rules, skills, agents, hooks, docs, logs, checkpoints, state, settings |
-| `.agents/` | Antigravity's native directory: its runtime adapter                            |
-| `.codex/`  | Codex's native directory: adapter contract and native configuration            |
+| `.claude/skills/` (plug-ins) | Each external CLI as `<cli>-system/`: `SKILL.md` plus `cli.json` profile |
 
 ## Entries
 
@@ -16,8 +15,8 @@
 | CLI agent contract            | normative             | `AGENTS.md`                                   | Same file, second half: response, handoff, cross-CLI invocation, guardrails |
 | Tier definitions              | normative             | `.claude/rules/tiers.md`                            | 3-tier hierarchy (default/sol/fable) |
 | Delegation-first policy       | normative             | `.claude/rules/delegation.md`                       | Self-handle list, mandatory triggers, route table, subagent prompt contract |
-| Antigravity adapter           | normative             | `.agents/AGENTS.md`                           | Headless behaviour, why `--read-only` is refused |
-| Codex adapter                 | normative             | `.codex/AGENTS.md`                            | Codex model config, sandbox discipline, enabled skills |
+| Codex plug-in                 | normative             | `.claude/skills/`                             | `codex-system`: wrapper policy in `cli.json`, usage in `SKILL.md` |
+| Antigravity plug-in           | normative             | `.claude/skills/`                             | `antigravity-system`: wrapper policy in `cli.json`, usage in `SKILL.md` |
 | Shared rules                  | normative             | `.claude/rules/`                              | Coding, testing, security, routing, and state rules |
 | Shared skills                 | normative             | `.claude/skills/`                             | Workflow and deterministic helper implementations |
 | Agent definitions             | normative             | `.claude/agents/`                             | Model-specific executor definitions |
@@ -30,6 +29,6 @@
 
 ## Related Canonical Files (outside .claude/docs/)
 
-- **Model configuration**: `.claude/settings.json` (`env.CODEX_MODEL`) and `.codex/config.toml` (`model`)
+- **Model configuration**: version-free policy in each plug-in's `cli.json` (`model_policy`), resolved per call by `.claude/skills/_shared/model_resolver.py`
 - **Claude-to-Codex details**: `.claude/rules/codex-delegation.md`
 - **Root bootstrap**: `AGENTS.md` is the single root contract for both the main agent and every CLI runtime; no `CLAUDE.md` and no symlinks are involved

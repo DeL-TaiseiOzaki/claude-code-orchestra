@@ -1,0 +1,2 @@
+# Byte-exact copies of historical template blobs; never normalize.
+*.blob -text

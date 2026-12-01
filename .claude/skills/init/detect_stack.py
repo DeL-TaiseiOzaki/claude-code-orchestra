@@ -315,8 +315,14 @@ def detect_agent_bootstrap(root: Path) -> tuple[dict[str, bool], list[str]]:
     ``AGENTS.md`` only when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or
     ``CLAUDE.local.md`` is present, so any of those files silently disables the
     whole contract.
+
+    ``cli_subagent_contract`` is true when the root ``AGENTS.md`` is a file and
+    carries the ``## Cross-CLI Subagent Invocation`` heading: the CLI-executor
+    contract lives in that one file, since the template ships no
+    ``.agents/AGENTS.md``.
     """
     agents_md = root / "AGENTS.md"
+    agents_text, _ = _read_text(agents_md) if agents_md.is_file() else (None, None)
     state_md = root / ".claude" / "STATE.md"
     state_text, _ = _read_text(state_md) if state_md.is_file() else (None, None)
     status = {
@@ -325,11 +331,13 @@ def detect_agent_bootstrap(root: Path) -> tuple[dict[str, bool], list[str]]:
         "state_md": state_text is not None and "# Agent State" in state_text,
         "claude_agents_dir": _is_runtime_dir(root, "agents"),
         "claude_skills_dir": _is_runtime_dir(root, "skills"),
-        "cli_subagent_contract": (root / ".agents" / "AGENTS.md").is_file(),
+        "cli_subagent_contract": agents_text is not None
+        and CLI_CONTRACT_HEADING_RE.search(agents_text) is not None,
     }
     return status, [name for name, ok in status.items() if not ok]
 
 
+CLI_CONTRACT_HEADING_RE = re.compile(r"^## Cross-CLI Subagent Invocation$", re.M)
 CLAUDE_MD_SHADOW_PATHS = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
 
 

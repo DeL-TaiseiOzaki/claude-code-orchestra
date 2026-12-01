@@ -5,8 +5,21 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from orchestra_fixture import legacy_blob
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.sh"
+# Blob SHAs of files that v1.0.0 shipped and the template no longer does.
+V1_CODEX_CONFIG = "ff965e74bf4b8890739dd8e4e8d27615e35b25f2"
+V1_AGENTS_ADAPTER = "c8e14f0d9ff8268c182103626de63f55c0696484"
+V1_CODEX_ADAPTER = "ce1aaf92e87c0a63869f18c96afc78bda435e2bc"
+PIN_WARNING_LINES = (
+    "[WARN] .claude/settings.json sets env.CODEX_MODEL={value}, which pins Codex "
+    "to one model version.",
+    "[WARN] Orchestra now resolves the newest model of the Codex plug-in's family "
+    "on every call; remove env.CODEX_MODEL to follow it. This script never edits "
+    "settings.json.",
+)
 
 
 def init_git_repo(path: Path) -> None:
@@ -106,9 +119,10 @@ def test_install_adds_complete_template_without_overwriting_project_version(
     ).read_text(encoding="utf-8")
     assert (target / ".claude/docs/INDEX.md").is_file()
     assert (target / ".claude/docs/change_main.md").is_file()
-    assert (target / ".agents/AGENTS.md").is_file()
+    # .agents/ and .codex/ belong to the project; the template ships neither.
+    assert not (target / ".agents").exists()
     assert (target / ".claude/rules/tiers.md").is_file()
-    assert (target / ".codex/AGENTS.md").is_file()
+    assert not (target / ".codex").exists()
     assert "## Skill Catalog" in (target / "AGENTS.md").read_text(encoding="utf-8")
     assert not (target / ".claude/rules/orchestration.md").exists()
     assert (target / ".claude/rules").is_dir()
@@ -135,10 +149,6 @@ def test_install_adds_complete_template_without_overwriting_project_version(
         "checkpoints",
     }
     assert not any(path.is_symlink() for path in (target / ".claude").iterdir())
-    assert {path.name for path in (target / ".codex").iterdir()} == {
-        "config.toml",
-        "AGENTS.md",
-    }
     assert (target / "scripts/install.sh").is_file()
     assert (target / "scripts/update.sh").is_file()
     assert (target / ".claude/settings.json").is_file()
@@ -337,53 +347,48 @@ def test_install_preserves_existing_settings_and_writes_merge_candidate(
     assert "settings.orchestra.json" in result.stdout
 
 
-def test_install_preserves_existing_codex_config_and_writes_merge_candidate(
-    tmp_path: Path,
-) -> None:
-    """`.codex/config.toml` is a settings file, not template content.
-
-    It used to sit inside the wholesale-replaced `.codex/` directory, so an
-    install or update silently overwrote a downstream project's model choice,
-    approval policy, and sandbox mode — while `.claude/settings.json`, the same
-    kind of file, was carefully preserved.
-    """
+def test_install_leaves_an_existing_codex_config_alone(tmp_path: Path) -> None:
+    """`.codex/config.toml` belongs to the project: the template no longer ships
+    one, so install neither rewrites it nor writes a merge candidate beside it."""
     target = tmp_path / "project"
     init_git_repo(target)
     config = target / ".codex/config.toml"
     config.parent.mkdir(parents=True)
-    custom_config = 'model = "gpt-5.6-sol-mini"\n'
-    config.write_text(custom_config, encoding="utf-8")
+    custom_config = b'model_reasoning_effort = "medium"\n'
+    config.write_bytes(custom_config)
 
     result = run_install(target)
 
     assert result.returncode == 0, result.stderr
-    assert config.read_text(encoding="utf-8") == custom_config
-    candidate = target / ".codex/config.orchestra.toml"
-    assert candidate.read_text(encoding="utf-8") == (
-        REPO_ROOT / ".codex/config.toml"
-    ).read_text(encoding="utf-8")
-    assert "config.orchestra.toml" in result.stdout
-    # The adapter beside it is template content and is still installed.
-    assert (target / ".codex/AGENTS.md").is_file()
+    assert config.read_bytes() == custom_config
+    assert not (target / ".codex/config.orchestra.toml").exists()
+    assert not (target / ".codex/AGENTS.md").exists()
+    assert sorted(path.name for path in (target / ".codex").iterdir()) == [
+        "config.toml"
+    ]
 
 
-def test_update_never_overwrites_codex_config(tmp_path: Path) -> None:
+def test_update_never_overwrites_an_edited_codex_config(tmp_path: Path) -> None:
     template = build_template_repo(tmp_path)
     target = tmp_path / "project"
     init_git_repo(target)
     assert run_install(target, script=template / "scripts/install.sh").returncode == 0
 
-    config = target / ".codex/config.toml"
-    edited = config.read_text(encoding="utf-8").replace(
-        'model_reasoning_effort = "xhigh"', 'model_reasoning_effort = "medium"'
+    # A v1.0.0 project whose shipped config was edited once.
+    shipped = legacy_blob(V1_CODEX_CONFIG)
+    edited = shipped.replace(
+        b'model_reasoning_effort = "xhigh"', b'model_reasoning_effort = "medium"'
     )
-    assert edited != config.read_text(encoding="utf-8")
-    config.write_text(edited, encoding="utf-8")
+    assert edited != shipped
+    config = target / ".codex/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(edited)
 
     update_result = run_update(target, template)
 
     assert update_result.returncode == 0, update_result.stderr
-    assert config.read_text(encoding="utf-8") == edited
+    assert config.read_bytes() == edited
+    assert "Kept .codex/config.toml" in update_result.stdout
 
 
 def test_install_refuses_parent_symlink_that_escapes_target(tmp_path: Path) -> None:
@@ -466,19 +471,19 @@ def test_install_creates_real_runtime_directories(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     # The runtime is physically owned by .claude/: nothing here is reached
     # through a link, and nothing is duplicated into .agents/ or .codex/.
-    for directory in (".claude", ".agents", ".codex"):
-        assert not any(path.is_symlink() for path in (target / directory).iterdir())
-    for legacy in ("rules", "skills", "agents", "hooks", "docs"):
-        assert not (target / ".agents" / legacy).exists()
+    assert not any(path.is_symlink() for path in (target / ".claude").iterdir())
+    assert not (target / ".agents").exists()
+    assert not (target / ".codex").exists()
     assert (target / ".claude/agents/general-purpose-opus.md").is_file()
     assert (target / ".claude/skills/context-loader/SKILL.md").is_file()
-    assert not any(path.is_symlink() for path in (target / ".codex").iterdir())
     assert ".claude/hooks/" in (target / ".claude/settings.json").read_text(
         encoding="utf-8"
     )
 
 
-def test_update_removes_legacy_agents_runtime_paths(tmp_path: Path) -> None:
+def test_update_removes_unchanged_legacy_runtime_files_and_keeps_edited_ones(
+    tmp_path: Path,
+) -> None:
     template = build_template_repo(tmp_path)
 
     target = tmp_path / "project"
@@ -497,8 +502,23 @@ def test_update_removes_legacy_agents_runtime_paths(tmp_path: Path) -> None:
         ["git", "-C", str(target), "commit", "-qm", "initial install"], check=True
     )
 
-    # Recreate the pre-2.0 shape: the runtime lived under .agents/, and Codex
-    # kept a copy of the skills it enabled.
+    # Recreate an older shape from byte-exact copies of files the template
+    # shipped: these are removed, and the directories they emptied are pruned.
+    shipped_files = {
+        ".agents/AGENTS.md": V1_AGENTS_ADAPTER,
+        ".codex/AGENTS.md": V1_CODEX_ADAPTER,
+        ".codex/config.toml": V1_CODEX_CONFIG,
+        ".agents/skills/context-loader/SKILL.md": (
+            "284825ea283305163745d7a2b5c7d85cfa037b66"
+        ),
+        ".gemini/settings.json": "142940f1205c27318eb41d58c33696c988ba4722",
+    }
+    for relative_path, sha in shipped_files.items():
+        legacy_path = target / relative_path
+        legacy_path.parent.mkdir(parents=True, exist_ok=True)
+        legacy_path.write_bytes(legacy_blob(sha))
+    # Files whose content the template never shipped are project-owned now:
+    # they are kept, and the listed one is reported.
     legacy_runtime = target / ".agents/rules"
     legacy_runtime.mkdir(parents=True)
     (legacy_runtime / "coding-principles.md").write_text("stale\n", encoding="utf-8")
@@ -525,17 +545,22 @@ def test_update_removes_legacy_agents_runtime_paths(tmp_path: Path) -> None:
     update_result = run_update(target, template)
 
     assert update_result.returncode == 0, update_result.stderr
-    # Template content that moved to .claude/ is removed from .agents/, and
-    # .codex/skills stays removed (Codex resolves skills through config.toml
-    # path= instead).
-    assert not legacy_runtime.exists()
-    assert not codex_skills.exists()
+    output = update_result.stdout
+    for relative_path in shipped_files:
+        assert not (target / relative_path).exists(), relative_path
+        assert f"Removed unchanged legacy template file {relative_path}" in output
+    assert not (target / ".gemini").exists()
+    assert not (target / ".agents/skills").exists()
+    # Edited or unknown content is never deleted (Q4: per-file, content-guarded).
+    assert (legacy_runtime / "coding-principles.md").read_text(
+        encoding="utf-8"
+    ) == "stale\n"
+    assert (codex_skills / "legacy.md").read_text(encoding="utf-8") == "legacy\n"
+    assert "Kept .agents/rules/coding-principles.md: content differs" in output
+    assert "Kept .codex/skills: it is not the symlink the template shipped" in output
+    assert {path.name for path in (target / ".codex").iterdir()} == {"skills"}
     assert (target / ".claude/rules").is_dir()
     assert not (target / ".claude/rules").is_symlink()
-    assert {path.name for path in (target / ".codex").iterdir()} == {
-        "config.toml",
-        "AGENTS.md",
-    }
     migrated_settings = claude_settings.read_text(encoding="utf-8")
     assert ".claude/hooks/" in migrated_settings
     assert ".agents/hooks/" not in migrated_settings
@@ -648,8 +673,10 @@ def test_update_rolls_back_safe_dir_on_mid_swap_failure(tmp_path: Path) -> None:
 
     original_index = (target / ".claude/docs/INDEX.md").read_text(encoding="utf-8")
     original_listing = sorted(
-        p.relative_to(target / ".agents") for p in (target / ".agents").rglob("*")
+        p.relative_to(target / ".claude/rules")
+        for p in (target / ".claude/rules").rglob("*")
     )
+    assert original_listing
 
     marker = "# should never reach the target on a rolled-back update\n"
     (template / ".claude/docs/INDEX.md").write_text(
@@ -687,12 +714,72 @@ def test_update_rolls_back_safe_dir_on_mid_swap_failure(tmp_path: Path) -> None:
     assert update_result.returncode != 0
     assert find_debris(target) == []
     restored_listing = sorted(
-        p.relative_to(target / ".agents") for p in (target / ".agents").rglob("*")
+        p.relative_to(target / ".claude/rules")
+        for p in (target / ".claude/rules").rglob("*")
     )
     assert restored_listing == original_listing
     assert (target / ".claude/docs/INDEX.md").read_text(
         encoding="utf-8"
     ) == original_index
+
+
+def write_settings_with_codex_pin(project: Path, value: str) -> Path:
+    settings = project / ".claude/settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        '{\n  "env": {\n    "CODEX_MODEL": "' + value + '"\n  }\n}\n',
+        encoding="utf-8",
+    )
+    return settings
+
+
+def test_install_and_update_warn_about_a_codex_model_pin_without_editing_it(
+    tmp_path: Path,
+) -> None:
+    template = build_template_repo(tmp_path)
+    target = tmp_path / "project"
+    init_git_repo(target)
+    settings = write_settings_with_codex_pin(target, "pinned-model-1")
+    pinned = settings.read_bytes()
+
+    install_result = run_install(target, script=template / "scripts/install.sh")
+    update_result = run_update(target, template)
+
+    assert install_result.returncode == 0, install_result.stderr
+    assert update_result.returncode == 0, update_result.stderr
+    expected = [line.format(value="pinned-model-1") for line in PIN_WARNING_LINES]
+    for result in (install_result, update_result):
+        lines = result.stdout.splitlines()
+        start = lines.index(expected[0])
+        assert lines[start : start + 2] == expected
+    assert settings.read_bytes() == pinned
+
+
+def test_settings_pin_warning_is_silent_without_a_pin_and_flags_unparsed_json(
+    tmp_path: Path,
+) -> None:
+    template = build_template_repo(tmp_path)
+    unpinned = tmp_path / "unpinned"
+    init_git_repo(unpinned)
+    settings = unpinned / ".claude/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"env": {"OTHER": "1"}}\n', encoding="utf-8")
+    broken = tmp_path / "broken"
+    init_git_repo(broken)
+    broken_settings = broken / ".claude/settings.json"
+    broken_settings.parent.mkdir(parents=True)
+    broken_settings.write_text('{"env": {"CODEX_MODEL": "x",}}\n', encoding="utf-8")
+
+    unpinned_result = run_install(unpinned, script=template / "scripts/install.sh")
+    broken_result = run_install(broken, script=template / "scripts/install.sh")
+
+    assert unpinned_result.returncode == 0, unpinned_result.stderr
+    assert "CODEX_MODEL" not in unpinned_result.stdout
+    assert broken_result.returncode == 0, broken_result.stderr
+    assert PIN_WARNING_LINES[0].format(value="<unparsed>") in broken_result.stdout
+    assert broken_settings.read_text(encoding="utf-8") == (
+        '{"env": {"CODEX_MODEL": "x",}}\n'
+    )
 
 
 def test_a_freshly_installed_project_passes_its_own_consistency_check(

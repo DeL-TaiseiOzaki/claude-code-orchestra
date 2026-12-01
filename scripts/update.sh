@@ -3,8 +3,9 @@
 # scripts/update.sh — Claude Code Orchestra Template Updater
 #
 # Fetches the latest version of the claude-code-orchestra template and safely
-# updates local files. Template-owned content is centralized under .agents/;
-# mutable project context is preserved in .claude/STATE.md and .claude/docs/.
+# updates local files. Template-owned content lives under `.claude/` plus root
+# `AGENTS.md`; mutable project context is preserved in `.claude/STATE.md` and
+# `.claude/docs/`.
 #
 # Usage:
 #   ./scripts/update.sh            # Update to latest main
@@ -36,8 +37,6 @@ SAFE_DIRS=(
 # above are replaced wholesale, so their contents must not be repeated here.
 SAFE_FILES=(
     "AGENTS.md"
-    ".agents/AGENTS.md"
-    ".codex/AGENTS.md"
     ".claude/docs/INDEX.md"
     ".claude/docs/change_main.md"
     ".claude/docs/CODEX_HANDOFF_PLAYBOOK.md"
@@ -49,23 +48,13 @@ SAFE_FILES=(
     "scripts/update.sh"
 )
 
-# Paths that previous template versions installed but no longer ship.
-# The updater removes these from the local project so that orphans from
-# deprecated features (e.g. removed CLI integrations) don't linger.
-#
-# When you remove an entry from SAFE_DIRS or SAFE_FILES, add the old path
-# here so existing projects get cleaned up on their next update.
-# Each entry MUST start with "." (a dotfile/dot-dir) to keep the blast
-# radius scoped to template-owned locations.
-DEPRECATED_PATHS=(
-    ".gemini"
-    ".agents/workflows"
-    ".agents/rules"
-    ".agents/skills"
-    ".agents/agents"
-    ".agents/hooks"
-    ".codex/skills"
-)
+# Files and symlinks that earlier template versions shipped under .agent/,
+# .agents/, .codex/ and .gemini/ are listed, with every shipped blob SHA or
+# symlink target, in scripts/legacy-template-files.txt of the fetched template.
+# cleanup_legacy_template_files removes a listed path only when it is unchanged;
+# those directories belong to the project now (Codex and Antigravity read their
+# own native skills and rules there), so nothing else in them is touched.
+LEGACY_LIST_RELATIVE="scripts/legacy-template-files.txt"
 
 # Project-owned data that pre-2.0 installations kept under .agents/. It is
 # moved to .claude/ rather than removed: these directories hold the project's
@@ -80,7 +69,6 @@ LEGACY_PROJECT_DIRS=(
 # A downstream project edits its model, approval policy, and hooks here.
 SETTINGS_FILES=(
     ".claude/settings.json"
-    ".codex/config.toml"
 )
 
 # =============================================================================
@@ -110,6 +98,8 @@ header()  { echo ""; echo "${BOLD}━━━ $* ━━━${RESET}"; }
 
 TMPDIR_UPDATE=""
 UPDATED_FILES=()
+KEPT_LEGACY_PATHS=()
+KEPT_PLUGINS=()
 AUTO_YES=false
 TARGET_REF=""
 SELF_UPDATED=false
@@ -269,74 +259,289 @@ fetch_template() {
 }
 
 # =============================================================================
-# Phase 2.5: Remove deprecated paths (orphans from older template versions)
+# Phase 2.5: Remove unchanged legacy template files
 # =============================================================================
-# Runs BEFORE sync_safe_dirs so future deprecations that overlap with new
-# SAFE_DIRS don't fight rsync. Each entry is validated against several
-# defense-in-depth checks before `rm -rf` to prevent foot-guns.
-cleanup_deprecated_paths() {
-    header "Cleaning Up Deprecated Paths"
+# Earlier template versions shipped files under .agent/, .agents/, .codex/ and
+# .gemini/. Those directories are project-owned now, so nothing there is
+# removed wholesale: a listed file goes only when its content equals a version
+# the template shipped (git blob SHA), and a listed symlink only when its
+# target string is one the template shipped. Symlinks are never followed,
+# directories are never removed recursively (emptied parents are rmdir'ed),
+# and everything that does not match is kept and reported.
+LEGACY_LINK_ENTRIES=()
+LEGACY_FILE_ENTRIES=()
+LEGACY_DEFERRED_DIRS=()
 
-    if [[ ${#DEPRECATED_PATHS[@]} -eq 0 ]]; then
-        info "No deprecated paths configured."
+# Return 0 when the first argument equals one of the remaining arguments.
+_list_contains() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        if [[ "${item}" == "${needle}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Parse the legacy list into LEGACY_LINK_ENTRIES / LEGACY_FILE_ENTRIES
+# ("<path><TAB><target-or-sha>"), keeping file order. Malformed lines are
+# reported and skipped.
+_load_legacy_list() {
+    local list="$1"
+    local line kind path value extra line_number=0
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line_number=$((line_number + 1))
+        line="${line%$'\r'}"
+        [[ -z "${line}" || "${line:0:1}" == "#" ]] && continue
+        IFS=$'\t' read -r kind path value extra <<< "${line}"
+        if [[ -z "${path}" || -z "${value}" || -n "${extra}" ]]; then
+            error "Malformed legacy list line ${line_number}; skipping."
+            continue
+        fi
+        case "${kind}" in
+            link)
+                LEGACY_LINK_ENTRIES+=("${path}"$'\t'"${value}")
+                ;;
+            file)
+                if [[ ! "${value}" =~ ^[0-9a-f]{40}$ ]]; then
+                    error "Malformed blob SHA on legacy list line ${line_number}; skipping."
+                    continue
+                fi
+                LEGACY_FILE_ENTRIES+=("${path}"$'\t'"${value}")
+                ;;
+            *)
+                error "Unknown entry kind '${kind}' on legacy list line ${line_number}; skipping."
+                ;;
+        esac
+    done < "${list}"
+}
+
+# Validate the entry text itself. Errors are reported; the entry is skipped.
+_legacy_entry_is_valid() {
+    local path="$1"
+    if [[ -z "${path}" || "${path}" == *[[:space:]]* ]]; then
+        error "Legacy entry '${path}' is empty or contains whitespace; skipping."
+        return 1
+    fi
+    if [[ "${path}" == /* ]]; then
+        error "Legacy entry '${path}' is absolute; skipping."
+        return 1
+    fi
+    if [[ "${path:0:1}" != "." ]]; then
+        error "Legacy entry '${path}' does not start with '.'; skipping."
+        return 1
+    fi
+    # Substring catches '.foo/../../etc' as well as a leading '..'.
+    if [[ "${path}" == *".."* ]]; then
+        error "Legacy entry '${path}' contains '..'; skipping."
+        return 1
+    fi
+    if [[ "${path}" == "." || "${path}" == */ ]]; then
+        error "Legacy entry '${path}' does not name a path below the root; skipping."
+        return 1
+    fi
+    return 0
+}
+
+# Return 0 when some parent directory of the path is a symlink.
+_legacy_parent_is_symlink() {
+    local path="$1"
+    local parent current component
+    local -a components
+    parent="$(dirname "${path}")"
+    current="${PROJECT_ROOT}"
+    IFS='/' read -r -a components <<< "${parent}"
+    for component in "${components[@]}"; do
+        [[ "${component}" == "." || -z "${component}" ]] && continue
+        current="${current}/${component}"
+        if [[ -L "${current}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Return 0 when the path (parent resolved physically, last component as is)
+# lies strictly inside the project root.
+_legacy_path_is_inside_root() {
+    local path="$1"
+    local project_root_abs="$2"
+    local resolved
+    resolved="$(realpath -m -- "${PROJECT_ROOT}/$(dirname "${path}")")/$(basename "${path}")"
+    if [[ "${resolved}" != "${project_root_abs}/"* || "${resolved}" == "${project_root_abs}/" ]]; then
+        error "Legacy entry '${path}' resolves outside or to the project root (${resolved}); skipping."
+        return 1
+    fi
+    return 0
+}
+
+# Common checks for one path. Returns 0 when the caller should inspect it.
+_legacy_path_is_inspectable() {
+    local path="$1"
+    local project_root_abs="$2"
+    local absolute="${PROJECT_ROOT}/${path}"
+
+    _legacy_entry_is_valid "${path}" || return 1
+    if [[ ! -e "${absolute}" && ! -L "${absolute}" ]]; then
+        return 1
+    fi
+    if _legacy_parent_is_symlink "${path}"; then
+        _keep_legacy_path "${path}" "a parent directory is a symlink (not followed)"
+        return 1
+    fi
+    _legacy_path_is_inside_root "${path}" "${project_root_abs}" || return 1
+    return 0
+}
+
+# rmdir directories emptied by a removal, deepest first. Never recursive,
+# never through a symlink, never the project root.
+_prune_empty_legacy_parents() {
+    local dir absolute
+    dir="$(dirname "$1")"
+    while [[ -n "${dir}" && "${dir}" != "." && "${dir}" != "/" ]]; do
+        absolute="${PROJECT_ROOT}/${dir}"
+        if [[ -L "${absolute}" ]]; then
+            break
+        fi
+        # git rm may already have removed an emptied directory.
+        if [[ -e "${absolute}" ]]; then
+            [[ -d "${absolute}" ]] || break
+            rmdir -- "${absolute}" 2>/dev/null || break
+            info "Removed empty directory ${dir}/"
+        fi
+        dir="$(dirname "${dir}")"
+    done
+}
+
+_keep_legacy_path() {
+    local path="$1"
+    local reason="$2"
+    warn "Kept ${path}: ${reason}"
+    KEPT_LEGACY_PATHS+=("${path}: ${reason}")
+    if [[ "${path}" == ".codex/config.toml" ]]; then
+        warn ".codex/config.toml is no longer managed by Orchestra. Codex applies it only to trusted projects; keys earlier templates shipped (verbosity, [features] skills, [[skills.config]]) are invalid - check with 'codex exec --strict-config'."
+    fi
+}
+
+_remove_legacy_path() {
+    local path="$1"
+    local absolute="${PROJECT_ROOT}/${path}"
+    if git -C "${PROJECT_ROOT}" --literal-pathspecs ls-files --error-unmatch -- "${path}" &>/dev/null; then
+        # Never -r: a tracked path that is a directory in the index fails here
+        # and falls through to the single-entry rm below.
+        git -C "${PROJECT_ROOT}" --literal-pathspecs rm -q -f -- "${path}" &>/dev/null \
+            || rm -f -- "${absolute}"
+    else
+        rm -f -- "${absolute}"
+    fi
+    if [[ -e "${absolute}" || -L "${absolute}" ]]; then
+        _keep_legacy_path "${path}" "it could not be removed"
+        return 0
+    fi
+    info "Removed unchanged legacy template file ${path}"
+    UPDATED_FILES+=("REMOVED: ${path}")
+    _prune_empty_legacy_parents "${path}"
+}
+
+cleanup_legacy_links() {
+    local project_root_abs="$1"
+    local entry path actual absolute
+    local -a seen=()
+
+    for entry in "${LEGACY_LINK_ENTRIES[@]}"; do
+        path="${entry%%$'\t'*}"
+        if [[ ${#seen[@]} -gt 0 ]] && _list_contains "${path}" "${seen[@]}"; then
+            continue
+        fi
+        seen+=("${path}")
+        _legacy_path_is_inspectable "${path}" "${project_root_abs}" || continue
+
+        absolute="${PROJECT_ROOT}/${path}"
+        if [[ ! -L "${absolute}" ]]; then
+            if [[ -d "${absolute}" ]]; then
+                # A real directory where a symlink was once shipped holds files
+                # the later passes inspect one by one. Report it only if it is
+                # still there afterwards.
+                LEGACY_DEFERRED_DIRS+=("${path}")
+            else
+                _keep_legacy_path "${path}" "it is not the symlink the template shipped"
+            fi
+            continue
+        fi
+        actual="$(readlink -- "${absolute}")"
+        if _list_contains "${path}"$'\t'"${actual}" "${LEGACY_LINK_ENTRIES[@]}"; then
+            _remove_legacy_path "${path}"
+        else
+            _keep_legacy_path "${path}" "symlink target '${actual}' was never shipped by the template"
+        fi
+    done
+}
+
+cleanup_legacy_files() {
+    local project_root_abs="$1"
+    local entry path sha absolute
+    local -a seen=()
+
+    for entry in "${LEGACY_FILE_ENTRIES[@]}"; do
+        path="${entry%%$'\t'*}"
+        if [[ ${#seen[@]} -gt 0 ]] && _list_contains "${path}" "${seen[@]}"; then
+            continue
+        fi
+        seen+=("${path}")
+        _legacy_path_is_inspectable "${path}" "${project_root_abs}" || continue
+
+        absolute="${PROJECT_ROOT}/${path}"
+        if [[ -L "${absolute}" ]]; then
+            _keep_legacy_path "${path}" "it is a symlink, not a file shipped by the template (not followed)"
+            continue
+        fi
+        if [[ ! -f "${absolute}" ]]; then
+            _keep_legacy_path "${path}" "it is not a regular file"
+            continue
+        fi
+        if ! sha="$(git hash-object --no-filters -- "${absolute}" 2>/dev/null)"; then
+            _keep_legacy_path "${path}" "its content could not be read"
+            continue
+        fi
+        if _list_contains "${path}"$'\t'"${sha}" "${LEGACY_FILE_ENTRIES[@]}"; then
+            _remove_legacy_path "${path}"
+        else
+            _keep_legacy_path "${path}" "content differs from every version the template shipped (treated as project-owned)"
+        fi
+    done
+}
+
+cleanup_legacy_template_files() {
+    header "Cleaning Up Legacy Template Files"
+
+    local list="${TEMPLATE_DIR}/${LEGACY_LIST_RELATIVE}"
+    if [[ ! -f "${list}" ]]; then
+        info "Template has no legacy file list; skipping legacy cleanup."
         return 0
     fi
 
-    local project_root_abs
+    local project_root_abs path
     project_root_abs="$(cd "${PROJECT_ROOT}" && pwd -P)"
+    _load_legacy_list "${list}"
 
-    for path in "${DEPRECATED_PATHS[@]}"; do
-        local trimmed="${path//[[:space:]]/}"
-        if [[ -z "${trimmed}" ]]; then
-            warn "Skipping empty DEPRECATED_PATHS entry."
-            continue
-        fi
-        if [[ "${path}" == "." || "${path}" == "./" ]]; then
-            error "Refusing to remove '.' (would target project root). Skipping."
-            continue
-        fi
-        if [[ "${path:0:1}" != "." ]]; then
-            error "DEPRECATED_PATHS entry must start with '.': '${path}'. Skipping."
-            continue
-        fi
-        if [[ "${path}" == /* ]]; then
-            error "DEPRECATED_PATHS entry must be relative: '${path}'. Skipping."
-            continue
-        fi
-        # Substring catches '.foo/../../etc' as well as leading '..'
-        if [[ "${path}" == *".."* ]]; then
-            error "DEPRECATED_PATHS entry contains '..': '${path}'. Skipping."
-            continue
-        fi
-
-        local target="${PROJECT_ROOT}/${path}"
-
-        if [[ ! -e "${target}" && ! -L "${target}" ]]; then
-            continue
-        fi
-
-        # Escape check: resolve symlinks in parent components and ensure
-        # the final target is still strictly inside PROJECT_ROOT.
-        local resolved
-        resolved="$(realpath -m -- "${target}")"
-        if [[ "${resolved}" != "${project_root_abs}/"* ]]; then
-            error "Refusing to remove '${path}': resolves outside PROJECT_ROOT (${resolved})."
-            continue
-        fi
-        if [[ "${resolved}" == "${project_root_abs}" ]]; then
-            error "Refusing to remove '${path}': resolves to PROJECT_ROOT itself."
-            continue
-        fi
-
-        warn "Removing deprecated path: ${path}"
-        if git -C "${PROJECT_ROOT}" ls-files --error-unmatch -- "${path}" &>/dev/null; then
-            git -C "${PROJECT_ROOT}" rm -rf --quiet --ignore-unmatch -- "${path}" \
-                || rm -rf -- "${target}"
-        else
-            rm -rf -- "${target}"
-        fi
-        UPDATED_FILES+=("REMOVED: ${path}")
-    done
+    # Links first: removing a shipped symlinked parent (e.g. .codex/skills)
+    # lets the file pass see a plain path instead of a symlinked parent.
+    # The size guards keep bash 3.2 (set -u) happy with empty arrays.
+    if [[ ${#LEGACY_LINK_ENTRIES[@]} -gt 0 ]]; then
+        cleanup_legacy_links "${project_root_abs}"
+    fi
+    if [[ ${#LEGACY_FILE_ENTRIES[@]} -gt 0 ]]; then
+        cleanup_legacy_files "${project_root_abs}"
+    fi
+    if [[ ${#LEGACY_DEFERRED_DIRS[@]} -gt 0 ]]; then
+        for path in "${LEGACY_DEFERRED_DIRS[@]}"; do
+            if [[ -e "${PROJECT_ROOT}/${path}" || -L "${PROJECT_ROOT}/${path}" ]]; then
+                _keep_legacy_path "${path}" "it is not the symlink the template shipped"
+            fi
+        done
+    fi
 }
 
 migrate_legacy_native_data() {
@@ -404,6 +609,45 @@ migrate_legacy_native_data() {
 # a directory that was in flight. The staging/old siblings live inside the
 # target repo (same filesystem as the destination) so the final `mv` swaps
 # are atomic renames, not copies.
+# A CLI plug-in is a .claude/skills/<name>/ directory with a cli.json in it.
+# Projects add their own; .claude/skills is otherwise replaced wholesale, so
+# copy each project-added plug-in (a name the template does not ship) into the
+# staging tree before the swap. Symlinks are never followed or carried over.
+carry_project_plugins() {
+    local live="$1"
+    local staging="$2"
+    local template_skills="${TEMPLATE_DIR}/.claude/skills"
+    local candidate name
+    [[ -d "${live}" && ! -L "${live}" ]] || return 0
+
+    for candidate in "${live}"/* "${live}"/.[!.]* "${live}"/..?*; do
+        [[ -e "${candidate}" || -L "${candidate}" ]] || continue
+        name="$(basename "${candidate}")"
+        if [[ -z "${name}" || "${name}" == "." || "${name}" == ".." || "${name}" == */* ]]; then
+            continue
+        fi
+        # A name the template ships is replaced by the template's version.
+        if [[ -e "${template_skills}/${name}" || -L "${template_skills}/${name}" ]]; then
+            continue
+        fi
+        if [[ -L "${candidate}" ]]; then
+            warn "Not keeping .claude/skills/${name}: it is a symlink (not followed)."
+            continue
+        fi
+        [[ -d "${candidate}" ]] || continue
+        if [[ -L "${candidate}/cli.json" ]]; then
+            warn "Not keeping .claude/skills/${name}/: its cli.json is a symlink (not followed)."
+            continue
+        fi
+        [[ -f "${candidate}/cli.json" ]] || continue
+
+        # cp -a copies nested symlinks as links; it never dereferences them.
+        cp -a -- "${candidate}" "${staging}/${name}"
+        info "Kept project plug-in: .claude/skills/${name}/"
+        KEPT_PLUGINS+=(".claude/skills/${name}/")
+    done
+}
+
 sync_safe_dirs() {
     header "Updating Safe Directories"
 
@@ -435,6 +679,9 @@ sync_safe_dirs() {
         # exit 127 partway through; cp ships with coreutils everywhere.
         # The trailing "." copies dotfiles too and preserves symlinks.
         cp -a "${src}." "${staging}/"
+        if [[ "${dir}" == ".claude/skills" ]]; then
+            carry_project_plugins "${dst}" "${staging}"
+        fi
 
         if [[ -d "${dst}" ]]; then
             SWAP_IN_PROGRESS=true
@@ -708,6 +955,28 @@ check_settings_files() {
             info "${file} matches template. No action needed."
         fi
     done
+
+    warn_codex_model_pin
+}
+
+# Orchestra resolves the Codex model on every call; an env.CODEX_MODEL pin in
+# settings.json overrides that. settings.json is project-owned, so the pin is
+# only reported, never removed.
+warn_codex_model_pin() {
+    local settings="${PROJECT_ROOT}/.claude/settings.json"
+    local value=""
+    [[ -f "${settings}" && ! -L "${settings}" ]] || return 0
+
+    if ! value="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("env",{}).get("CODEX_MODEL",""))' "${settings}" 2>/dev/null)"; then
+        value=""
+        if grep -q '"CODEX_MODEL"' "${settings}" 2>/dev/null; then
+            value="<unparsed>"
+        fi
+    fi
+    [[ -n "${value}" ]] || return 0
+
+    warn ".claude/settings.json sets env.CODEX_MODEL=${value}, which pins Codex to one model version."
+    warn "Orchestra now resolves the newest model of the Codex plug-in's family on every call; remove env.CODEX_MODEL to follow it. This script never edits settings.json."
 }
 
 # =============================================================================
@@ -768,6 +1037,22 @@ print_summary() {
 
     echo ""
 
+    if [[ ${#KEPT_PLUGINS[@]} -gt 0 ]]; then
+        info "Kept project plug-ins:"
+        for item in "${KEPT_PLUGINS[@]}"; do
+            echo "  ${GREEN}=${RESET} ${item}"
+        done
+        echo ""
+    fi
+
+    if [[ ${#KEPT_LEGACY_PATHS[@]} -gt 0 ]]; then
+        warn "Kept legacy paths (review manually):"
+        for item in "${KEPT_LEGACY_PATHS[@]}"; do
+            echo "  ${YELLOW}!${RESET} ${item}"
+        done
+        echo ""
+    fi
+
     if [[ "${SELF_UPDATED}" == "true" ]]; then
         warn "scripts/update.sh itself was updated during this run."
         warn "Run ${BOLD}./scripts/update.sh${RESET} once more to sync targets added in the new version (e.g. new template directories)."
@@ -789,7 +1074,7 @@ main() {
     preflight_checks
     fetch_template
     migrate_legacy_native_data
-    cleanup_deprecated_paths
+    cleanup_legacy_template_files
     migrate_legacy_agent_state
     retire_claude_symlink
     retire_root_claude_md

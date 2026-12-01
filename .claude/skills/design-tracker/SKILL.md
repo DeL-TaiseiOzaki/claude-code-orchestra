@@ -25,8 +25,7 @@ only through the runtime's own description-based skill selection.
 - **Explicit request** — "record this", "add to design", "update DESIGN",
   "記録して", `/design-tracker`. This is the reliable path.
 - **Model invocation** from the description, at the runtime's discretion.
-  Claude Code discovers the skill through `.claude/skills` → `.claude/skills`;
-  Codex through `.codex/config.toml`'s `path = ".claude/skills/design-tracker"`.
+  Claude Code discovers the skill through `.claude/skills`. Codex does not load project skills from this template; it reads root `AGENTS.md`.
 - **No hook mechanism.** `.claude/hooks/` contains no design-tracker branch, and
   the words a design conversation actually uses (設計 / design / architecture)
   are claimed by `CODEX_TRIGGERS` in `agent-router.py`, which injects a *Codex*

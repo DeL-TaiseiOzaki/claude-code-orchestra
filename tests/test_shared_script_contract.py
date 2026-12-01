@@ -316,8 +316,30 @@ def _prep_git_repo(root: Path) -> None:
     )
 
 
+def _prep_codex_profile_and_catalog(root: Path) -> None:
+    """Install the shipped Codex profile and a fixture catalog file.
+
+    Profiles are discovered under --project-root, so the fixture root needs its
+    own copy; --catalog-file keeps the run offline and the cache untouched.
+    """
+    profile_dir = root / ".claude" / "skills" / "codex-system"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "cli.json").write_bytes(
+        (SKILLS_DIR / "codex-system" / "cli.json").read_bytes()
+    )
+    (root / "catalog.json").write_bytes(
+        (
+            REPO_ROOT / "tests" / "fixtures" / "catalogs" / "codex_models.json"
+        ).read_bytes()
+    )
+
+
 SUCCESS_CASES: dict[Path, tuple[Callable[[Path], None], list[str]]] = {
     SKILLS_DIR / "_shared" / "verify.sh": (_prep_nothing, ["--allow-no-gates"]),
+    SKILLS_DIR / "_shared" / "model_resolver.py": (
+        _prep_codex_profile_and_catalog,
+        ["--cli", "codex", "--catalog-file", "catalog.json"],
+    ),
     SKILLS_DIR / "_shared" / "edit_provenance.py": (_prep_git_repo, ["--snapshot"]),
     SKILLS_DIR / "context-loader" / "load_context.py": (_prep_agent_docs, []),
     SKILLS_DIR / "catchup" / "collect_repo_state.py": (_prep_git_repo, []),
