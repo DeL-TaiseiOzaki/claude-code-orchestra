@@ -2,12 +2,92 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".claude" / "skills" / "_shared" / "codex_consult.py"
+PROFILE = REPO_ROOT / ".claude" / "skills" / "codex-system" / "cli.json"
+CATALOGS = REPO_ROOT / "tests" / "fixtures" / "catalogs"
+CATALOG = CATALOGS / "codex_models.json"
+CATALOG_NO_ASTRA = CATALOGS / "codex_models_no_astra.json"
+PINNED_NOW = "2026-07-25T10:00:00+00:00"
+# Ids below come from the sample catalogs; no real model is contacted.
+SOL_ID = "gpt-6.2-sol"
+ASTRA_ID = "gpt-6.2-astra"
+SOL_ARGV_TAIL = [
+    "--sandbox",
+    "danger-full-access",
+    "--config",
+    "model_reasoning_effort=xhigh",
+    "--config",
+    "model_reasoning_summary=detailed",
+    "--config",
+    "web_search=live",
+]
+
+
+def install_codex_profile(root: Path) -> None:
+    """Copy the shipped Codex plug-in profile into the fixture project root."""
+    target = root / ".claude" / "skills" / "codex-system" / "cli.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PROFILE, target)
+
+
+def seed_cache(
+    root: Path,
+    fixture: Path = CATALOG,
+    fetched_at: datetime | None = None,
+    source: str = "live",
+) -> None:
+    """Write the model-catalog cache the resolver would have written.
+
+    Seeding it keeps tests that do not exercise resolution from running any
+    catalog subprocess. Hidden and malformed catalog entries are left out, as
+    the resolver does when it parses a catalog.
+    """
+    moment = fetched_at if fetched_at is not None else datetime.now(UTC)
+    entries = json.loads(fixture.read_text(encoding="utf-8"))["models"]
+    models = [
+        {
+            "id": entry["slug"],
+            "efforts": [
+                level["effort"] for level in entry["supported_reasoning_levels"]
+            ],
+        }
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("visibility", "list") == "list"
+        and isinstance(entry.get("slug"), str)
+        and isinstance(entry.get("supported_reasoning_levels"), list)
+    ]
+    cache = root / ".claude" / "logs" / "model-cache" / "codex.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "cli": "codex",
+                "source": source,
+                "fetched_at": moment.isoformat(),
+                "models": models,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def prepare(root: Path, fetched_at: datetime | None = None) -> None:
+    """Install the profile and seed a fresh cache: no catalog call will run."""
+    install_codex_profile(root)
+    seed_cache(root, fetched_at=fetched_at)
+
+
+def pinned_now() -> datetime:
+    return datetime.fromisoformat(PINNED_NOW)
 
 
 def write_fake_codex(
@@ -18,19 +98,35 @@ def write_fake_codex(
     stderr: str = "",
     sleep: float = 0.0,
     argv_log: Path | None = None,
+    catalog: Path | None = None,
+    catalog_exit: int = 0,
+    catalog_log: Path | None = None,
 ) -> Path:
     """Write a fake ``codex`` executable into *bin_dir* for test isolation.
+
+    ``codex debug models`` (the model catalog) is answered from *catalog* and
+    exits *catalog_exit*; it never sleeps, never touches *argv_log* and is
+    recorded in *catalog_log*, so a test can tell the two kinds of call apart.
+    With no *catalog* it fails, which a test that seeded a cache never sees.
 
     Uses ``repr()`` (not str.format) to embed the string arguments as Python
     literals, so stdout/stderr content containing quotes, braces, or newlines
     round-trips into the generated script safely.
     """
     script = bin_dir / "codex"
+    catalog_text = catalog.read_text(encoding="utf-8") if catalog else ""
     lines = [
         "#!/usr/bin/env python3",
         "import json",
         "import sys",
         "import time",
+        "if sys.argv[1:3] == ['debug', 'models']:",
+        f"    catalog_log = {json.dumps(str(catalog_log) if catalog_log else '')}",
+        "    if catalog_log:",
+        "        with open(catalog_log, 'a', encoding='utf-8') as f:",
+        "            f.write(' '.join(sys.argv[1:]) + '\\n')",
+        f"    sys.stdout.write({catalog_text!r})",
+        f"    sys.exit({(catalog_exit if catalog else 1)!r})",
         f"argv_log = {json.dumps(str(argv_log) if argv_log else '')}",
         "if argv_log:",
         "    with open(argv_log, 'w', encoding='utf-8') as f:",
@@ -56,6 +152,9 @@ def run_codex_consult(
     stdin_input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
+    # An inherited pin would silently turn every resolution test into an env
+    # test; a test that wants one passes it through env_overrides.
+    env.pop("CODEX_MODEL", None)
     if env_overrides:
         env.update(env_overrides)
     if no_codex:
@@ -84,6 +183,7 @@ def write_prompt(tmp_path: Path, text: str, name: str = "prompt.txt") -> Path:
 def test_success_writes_response_and_reports_head(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="Codex response body\n", exit_code=0)
     prompt_file = write_prompt(tmp_path, "Objective: do the thing")
 
@@ -97,9 +197,16 @@ def test_success_writes_response_and_reports_head(tmp_path: Path) -> None:
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
     assert payload["exit_code"] == 0
-    assert payload["model"] == "gpt-5.6-sol"
-    # The wrapper's default matches .codex/config.toml rather than being
-    # quietly stricter than the CLI a caller would have run by hand.
+    # The model is resolved from the catalog at call time, never pinned.
+    assert payload["model"] == SOL_ID
+    assert payload["family"] == "sol"
+    assert payload["effort"] == "xhigh"
+    assert payload["model_source"] == "resolved"
+    assert payload["catalog_source"] == "cache"
+    assert payload["warnings"] == []
+    # The wrapper's default comes from the profile's codex.default_sandbox
+    # rather than being quietly stricter than the CLI a caller would have run
+    # by hand.
     assert payload["sandbox"] == "danger-full-access"
     assert payload["write_access"] is True
     assert payload["timed_out"] is False
@@ -118,6 +225,7 @@ def test_success_writes_response_and_reports_head(tmp_path: Path) -> None:
 def test_nonzero_exit_captures_stderr_and_fails(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(
         bin_dir, stdout="partial\n", stderr="boom: something broke\n", exit_code=1
     )
@@ -147,6 +255,7 @@ def test_nonzero_exit_captures_stderr_and_fails(tmp_path: Path) -> None:
 def test_timeout_reports_timed_out_and_persists_output(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, sleep=30.0, stdout="should never fully print")
     prompt_file = write_prompt(tmp_path, "Objective: hang forever")
 
@@ -176,6 +285,7 @@ def test_timeout_reports_timed_out_and_persists_output(tmp_path: Path) -> None:
 
 def test_codex_missing_from_path_reports_actionable_error(tmp_path: Path) -> None:
     prompt_file = write_prompt(tmp_path, "Objective: anything")
+    prepare(tmp_path)
 
     result = run_codex_consult(
         tmp_path, ["--prompt-file", str(prompt_file)], no_codex=True
@@ -189,6 +299,7 @@ def test_codex_missing_from_path_reports_actionable_error(tmp_path: Path) -> Non
 
 def test_both_prompt_sources_is_bad_args(tmp_path: Path) -> None:
     prompt_file = write_prompt(tmp_path, "x")
+    prepare(tmp_path)
 
     result = run_codex_consult(
         tmp_path, ["--prompt-file", str(prompt_file), "--prompt-stdin"]
@@ -205,6 +316,7 @@ def test_neither_prompt_source_falls_back_to_the_label_path(tmp_path: Path) -> N
     With neither flag, the wrapper reads exactly that path itself."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     argv_log = tmp_path / "argv.json"
     write_fake_codex(bin_dir, stdout="ok\n", argv_log=argv_log)
     default_prompt = tmp_path / ".claude" / "logs" / "codex" / "prompt-design.md"
@@ -220,6 +332,7 @@ def test_neither_prompt_source_falls_back_to_the_label_path(tmp_path: Path) -> N
 
 
 def test_neither_prompt_source_and_no_default_file_is_bad_args(tmp_path: Path) -> None:
+    prepare(tmp_path)
     result = run_codex_consult(tmp_path, [])
 
     assert result.returncode == 1, result.stdout
@@ -234,6 +347,7 @@ def test_neither_prompt_source_and_no_default_file_is_bad_args(tmp_path: Path) -
 def test_prompt_stdin_reads_prompt_from_stdin(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="ok from stdin prompt\n")
 
     result = run_codex_consult(
@@ -253,6 +367,7 @@ def test_prompt_with_nested_quotes_and_newline_round_trips_byte_identical(
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     argv_log = tmp_path / "argv.json"
     tricky_prompt = (
         "Objective: handle \"double quotes\" and 'single quotes' together\n"
@@ -275,6 +390,7 @@ def test_codex_model_env_var_is_honoured_and_flag_overrides_it(
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="ok\n")
     prompt_file = write_prompt(tmp_path, "Objective: model check")
 
@@ -287,6 +403,12 @@ def test_codex_model_env_var_is_honoured_and_flag_overrides_it(
     assert env_result.returncode == 0, env_result.stderr
     env_payload = json.loads(env_result.stdout)
     assert env_payload["model"] == "gpt-custom-env"
+    assert env_payload["model_source"] == "env"
+    assert env_payload["catalog_source"] is None
+    assert env_payload["family"] is None
+    assert env_payload["warnings"] == [
+        "model pinned by CODEX_MODEL=gpt-custom-env; unset it to use the newest sol"
+    ]
 
     override_result = run_codex_consult(
         tmp_path,
@@ -297,6 +419,8 @@ def test_codex_model_env_var_is_honoured_and_flag_overrides_it(
     assert override_result.returncode == 0, override_result.stderr
     override_payload = json.loads(override_result.stdout)
     assert override_payload["model"] == "gpt-explicit"
+    assert override_payload["model_source"] == "flag"
+    assert override_payload["warnings"] == []
 
 
 def test_skip_git_repo_check_is_forwarded_before_the_prompt(tmp_path: Path) -> None:
@@ -305,6 +429,7 @@ def test_skip_git_repo_check_is_forwarded_before_the_prompt(tmp_path: Path) -> N
     forcing callers back to a raw `codex exec`."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     argv_log = tmp_path / "argv.json"
     write_fake_codex(bin_dir, stdout="ok\n", argv_log=argv_log)
     prompt_file = write_prompt(tmp_path, "Objective: anything")
@@ -325,6 +450,7 @@ def test_skip_git_repo_check_is_forwarded_before_the_prompt(tmp_path: Path) -> N
 def test_skip_git_repo_check_is_absent_by_default(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     argv_log = tmp_path / "argv.json"
     write_fake_codex(bin_dir, stdout="ok\n", argv_log=argv_log)
     prompt_file = write_prompt(tmp_path, "Objective: anything")
@@ -340,6 +466,7 @@ def test_skip_git_repo_check_is_absent_by_default(tmp_path: Path) -> None:
 def test_config_overrides_are_forwarded_in_order(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     argv_log = tmp_path / "argv.json"
     write_fake_codex(bin_dir, stdout="ok\n", argv_log=argv_log)
     prompt_file = write_prompt(tmp_path, "Objective: anything")
@@ -359,9 +486,25 @@ def test_config_overrides_are_forwarded_in_order(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
-    assert argv.count("--config") == 2
-    assert argv[argv.index("--config") + 1] == "model_reasoning_effort=low"
-    assert argv[-1] == "Objective: anything"
+    # The profile's config defaults come first and yield to the caller's
+    # effort override, which is forwarded verbatim after them, in caller order.
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        SOL_ID,
+        "--sandbox",
+        "danger-full-access",
+        "--config",
+        "model_reasoning_summary=detailed",
+        "--config",
+        "web_search=live",
+        "--config",
+        "model_reasoning_effort=low",
+        "--config",
+        "hide_agent_reasoning=true",
+        "Objective: anything",
+    ]
+    assert json.loads(result.stdout)["effort"] == "low"
 
 
 def test_config_override_touching_sandbox_is_refused(tmp_path: Path) -> None:
@@ -369,6 +512,7 @@ def test_config_override_touching_sandbox_is_refused(tmp_path: Path) -> None:
     a --config override that could contradict it is rejected outright."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="ok\n")
     prompt_file = write_prompt(tmp_path, "Objective: anything")
 
@@ -387,6 +531,7 @@ def test_config_override_touching_sandbox_is_refused(tmp_path: Path) -> None:
 def test_malformed_config_override_is_bad_args(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="ok\n")
     prompt_file = write_prompt(tmp_path, "Objective: anything")
 
@@ -410,6 +555,7 @@ def test_prompt_is_persisted_next_to_the_response_even_from_stdin(
     On the --prompt-stdin path the prompt used to exist nowhere at all."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="an answer\n")
 
     result = run_codex_consult(
@@ -434,6 +580,7 @@ def test_prompt_is_persisted_next_to_the_response_even_from_stdin(
 def test_now_pins_the_log_filenames(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path, fetched_at=pinned_now())
     write_fake_codex(bin_dir, stdout="ok\n")
     prompt_file = write_prompt(tmp_path, "Objective: pinned clock")
 
@@ -460,6 +607,7 @@ def test_now_pins_the_log_filenames(tmp_path: Path) -> None:
 
 def test_unparseable_now_is_bad_args(tmp_path: Path) -> None:
     prompt_file = write_prompt(tmp_path, "Objective: bad clock")
+    prepare(tmp_path)
 
     result = run_codex_consult(
         tmp_path, ["--prompt-file", str(prompt_file), "--now", "yesterday"]
@@ -478,6 +626,7 @@ def test_same_second_and_label_cannot_overwrite_an_earlier_response(
     parallel consults silently destroyed one another's answer."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path, fetched_at=pinned_now())
     prompt_file = write_prompt(tmp_path, "Objective: collide")
     same_second = ["--now", "2026-07-25T10:00:00+00:00"]
 
@@ -505,9 +654,11 @@ def test_unwritable_log_directory_is_json_and_exit_3(tmp_path: Path) -> None:
     reads as 'bad arguments'."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    write_fake_codex(bin_dir, stdout="ok\n")
+    # A file where `.claude/logs` belongs also blocks the model-catalog cache,
+    # so the catalog is fetched live and the failed cache write is a warning.
+    install_codex_profile(tmp_path)
+    write_fake_codex(bin_dir, stdout="ok\n", catalog=CATALOG)
     prompt_file = write_prompt(tmp_path, "Objective: unwritable logs")
-    (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "logs").write_text("not a directory", encoding="utf-8")
 
     result = run_codex_consult(
@@ -525,6 +676,7 @@ def test_unwritable_log_directory_is_json_and_exit_3(tmp_path: Path) -> None:
 def test_unwritable_prompt_file_is_json_and_exit_3(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path, fetched_at=pinned_now())
     write_fake_codex(bin_dir, stdout="ok\n")
     prompt_file = write_prompt(tmp_path, "Objective: unwritable prompt copy")
     # A directory sitting exactly where the prompt copy must go: the write
@@ -556,6 +708,7 @@ def test_unwritable_prompt_file_is_json_and_exit_3(tmp_path: Path) -> None:
 def test_success_reports_artifacts_and_a_verified_response(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="body\n", stderr="a warning\n")
     prompt_file = write_prompt(tmp_path, "Objective: artifacts")
 
@@ -627,6 +780,7 @@ def test_the_files_the_callee_edited_are_reported(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_editing_fake_codex(bin_dir, tmp_path / "existing.py")
     prompt_file = write_prompt(tmp_path, "Objective: fix it")
 
@@ -648,6 +802,7 @@ def test_the_files_the_callee_edited_are_reported(tmp_path: Path) -> None:
 def test_caller_falls_back_to_the_environment(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     write_fake_codex(bin_dir, stdout="ok\n")
     prompt_file = write_prompt(tmp_path, "Objective: x")
 
@@ -665,6 +820,7 @@ def test_caller_falls_back_to_the_environment(tmp_path: Path) -> None:
 def test_read_only_is_still_available_as_an_explicit_opt_in(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    prepare(tmp_path)
     argv_log = tmp_path / "argv.json"
     write_fake_codex(bin_dir, stdout="ok\n", argv_log=argv_log)
     prompt_file = write_prompt(tmp_path, "Objective: review")
@@ -682,3 +838,510 @@ def test_read_only_is_still_available_as_an_explicit_opt_in(tmp_path: Path) -> N
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     # Always sent explicitly, whichever value is in force.
     assert argv[argv.index("--sandbox") + 1] == "read-only"
+
+
+# --- model resolution: the model is never pinned -----------------------------
+
+CACHE_FILE = ".claude/logs/model-cache/codex.json"
+
+
+def run_resolving(
+    tmp_path: Path,
+    extra_args: list[str],
+    *,
+    catalog: Path | None = CATALOG,
+    catalog_exit: int = 0,
+    seed: Path | None = CATALOG,
+    fetched_at: datetime | None = None,
+    env_overrides: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[str] | None, list[str]]:
+    """Run the wrapper with a profile, an optional seeded cache and a fake codex.
+
+    Returns ``(result, exec_argv, catalog_calls)``: ``exec_argv`` is None when
+    codex exec never ran, and ``catalog_calls`` lists the ``debug models``
+    invocations the wrapper made.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    argv_log = tmp_path / "argv.json"
+    catalog_log = tmp_path / "catalog-calls.log"
+    if not (tmp_path / ".claude" / "skills" / "codex-system" / "cli.json").exists():
+        install_codex_profile(tmp_path)
+    if seed is not None:
+        seed_cache(tmp_path, seed, fetched_at)
+    write_fake_codex(
+        bin_dir,
+        stdout="ok\n",
+        argv_log=argv_log,
+        catalog=catalog,
+        catalog_exit=catalog_exit,
+        catalog_log=catalog_log,
+    )
+    prompt_file = write_prompt(tmp_path, "Objective: resolve")
+    result = run_codex_consult(
+        tmp_path,
+        ["--prompt-file", str(prompt_file), *extra_args],
+        path_prefix=bin_dir,
+        env_overrides=env_overrides,
+    )
+    exec_argv = (
+        json.loads(argv_log.read_text(encoding="utf-8")) if argv_log.exists() else None
+    )
+    catalog_calls = (
+        catalog_log.read_text(encoding="utf-8").splitlines()
+        if catalog_log.exists()
+        else []
+    )
+    return result, exec_argv, catalog_calls
+
+
+def test_default_run_resolves_the_newest_default_family_at_the_profile_effort(
+    tmp_path: Path,
+) -> None:
+    result, argv, catalog_calls = run_resolving(tmp_path, [])
+
+    assert result.returncode == 0, result.stdout
+    # The hidden, newer gpt-9-sol in the catalog must not be picked.
+    assert argv is not None
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        SOL_ID,
+        *SOL_ARGV_TAIL,
+        "Objective: resolve",
+    ]
+    payload = json.loads(result.stdout)
+    assert payload["model"] == SOL_ID
+    assert payload["family"] == "sol"
+    assert payload["effort"] == "xhigh"
+    assert payload["model_source"] == "resolved"
+    assert payload["catalog_source"] == "cache"
+    assert payload["warnings"] == []
+    assert catalog_calls == []
+
+
+def test_a_cold_cache_fetches_the_live_catalog_and_reports_the_cache_file(
+    tmp_path: Path,
+) -> None:
+    result, argv, catalog_calls = run_resolving(tmp_path, [], seed=None)
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["model"] == SOL_ID
+    assert payload["catalog_source"] == "live"
+    assert catalog_calls == ["debug models"]
+    assert payload["artifacts"][-1] == CACHE_FILE
+    assert (tmp_path / CACHE_FILE).is_file()
+    assert argv is not None
+
+
+def test_top_selects_the_top_family(tmp_path: Path) -> None:
+    result, argv, _ = run_resolving(tmp_path, ["--top"])
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        ASTRA_ID,
+        *SOL_ARGV_TAIL,
+        "Objective: resolve",
+    ]
+    payload = json.loads(result.stdout)
+    assert payload["family"] == "astra"
+    assert payload["effort"] == "xhigh"
+    assert payload["warnings"] == []
+
+
+def test_top_without_the_top_family_falls_back_to_the_default_with_a_warning(
+    tmp_path: Path,
+) -> None:
+    result, argv, _ = run_resolving(tmp_path, ["--top"], seed=CATALOG_NO_ASTRA)
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        SOL_ID,
+        *SOL_ARGV_TAIL,
+        "Objective: resolve",
+    ]
+    payload = json.loads(result.stdout)
+    assert payload["family"] == "sol"
+    assert payload["model_source"] == "resolved"
+    assert payload["warnings"] == [
+        "top family 'astra' is not in the codex catalog; using 'sol'"
+    ]
+
+
+def test_family_selects_that_family_and_clamps_the_effort_to_what_it_offers(
+    tmp_path: Path,
+) -> None:
+    # The catalog's terra model offers only low and medium.
+    result, argv, _ = run_resolving(tmp_path, ["--family", "terra"])
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[argv.index("--model") + 1] == "gpt-6.2-terra"
+    assert "model_reasoning_effort=medium" in argv
+    assert "model_reasoning_effort=xhigh" not in argv
+    payload = json.loads(result.stdout)
+    assert payload["family"] == "terra"
+    assert payload["effort"] == "medium"
+    assert payload["warnings"] == [
+        "effort 'xhigh' not offered by gpt-6.2-terra; using 'medium'"
+    ]
+
+
+def test_effort_flag_overrides_the_profile_effort(tmp_path: Path) -> None:
+    result, argv, _ = run_resolving(tmp_path, ["--effort", "low"])
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv.count("model_reasoning_effort=low") == 1
+    assert "model_reasoning_effort=xhigh" not in argv
+    payload = json.loads(result.stdout)
+    assert payload["effort"] == "low"
+    assert payload["warnings"] == []
+
+
+def test_a_caller_effort_config_is_forwarded_once_and_never_duplicated(
+    tmp_path: Path,
+) -> None:
+    result, argv, _ = run_resolving(
+        tmp_path, ["--config", "model_reasoning_effort=low"]
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        SOL_ID,
+        "--sandbox",
+        "danger-full-access",
+        "--config",
+        "model_reasoning_summary=detailed",
+        "--config",
+        "web_search=live",
+        "--config",
+        "model_reasoning_effort=low",
+        "Objective: resolve",
+    ]
+    assert sum(item.startswith("model_reasoning_effort=") for item in argv) == 1
+    assert json.loads(result.stdout)["effort"] == "low"
+
+
+def test_a_caller_config_replaces_the_profile_default_for_the_same_key(
+    tmp_path: Path,
+) -> None:
+    result, argv, _ = run_resolving(tmp_path, ["--config", "web_search=cached"])
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert "web_search=live" not in argv
+    assert argv[-2:] == ["web_search=cached", "Objective: resolve"]
+    assert argv.count("model_reasoning_summary=detailed") == 1
+
+
+def test_codex_model_env_pin_skips_the_catalog_and_warns(tmp_path: Path) -> None:
+    result, argv, catalog_calls = run_resolving(
+        tmp_path,
+        [],
+        catalog=None,
+        seed=None,
+        env_overrides={"CODEX_MODEL": "gpt-custom-env"},
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        "gpt-custom-env",
+        *SOL_ARGV_TAIL,
+        "Objective: resolve",
+    ]
+    payload = json.loads(result.stdout)
+    assert payload["model_source"] == "env"
+    assert payload["catalog_source"] is None
+    assert payload["warnings"] == [
+        "model pinned by CODEX_MODEL=gpt-custom-env; unset it to use the newest sol"
+    ]
+    assert catalog_calls == []
+    assert not (tmp_path / CACHE_FILE).exists()
+
+
+def test_per_call_family_flags_beat_the_env_pin(tmp_path: Path) -> None:
+    pin = {"CODEX_MODEL": "gpt-custom-env"}
+
+    top_result, top_argv, _ = run_resolving(tmp_path, ["--top"], env_overrides=pin)
+    family_result, family_argv, _ = run_resolving(
+        tmp_path, ["--family", "terra"], env_overrides=pin
+    )
+
+    assert top_result.returncode == 0, top_result.stdout
+    assert top_argv is not None
+    assert top_argv[top_argv.index("--model") + 1] == ASTRA_ID
+    top_payload = json.loads(top_result.stdout)
+    assert top_payload["model_source"] == "resolved"
+    assert top_payload["warnings"] == []
+    assert family_result.returncode == 0, family_result.stdout
+    assert family_argv is not None
+    assert family_argv[family_argv.index("--model") + 1] == "gpt-6.2-terra"
+    assert json.loads(family_result.stdout)["model_source"] == "resolved"
+
+
+def test_invalid_codex_model_env_is_bad_args_unless_a_flag_overrides_it(
+    tmp_path: Path,
+) -> None:
+    bad_pin = {"CODEX_MODEL": "gpt;rm -rf"}
+
+    rejected, argv, _ = run_resolving(tmp_path, [], env_overrides=bad_pin)
+    overridden, override_argv, _ = run_resolving(
+        tmp_path, ["--model", "gpt-explicit"], env_overrides=bad_pin
+    )
+
+    assert rejected.returncode == 1, rejected.stdout
+    assert json.loads(rejected.stdout)["ok"] is False
+    assert "CODEX_MODEL" in json.loads(rejected.stdout)["error"]
+    assert argv is None
+    assert overridden.returncode == 0, overridden.stdout
+    assert override_argv is not None
+    assert override_argv[override_argv.index("--model") + 1] == "gpt-explicit"
+
+
+def test_an_explicit_unknown_family_fails_with_exit_3_and_runs_nothing(
+    tmp_path: Path,
+) -> None:
+    result, argv, _ = run_resolving(tmp_path, ["--family", "nope"])
+
+    assert result.returncode == 3, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["model"] is None
+    assert payload["family"] == "nope"
+    assert payload["model_source"] == "cli-default"
+    assert "family 'nope' not found in the codex model catalog" in payload["error"]
+    assert payload["warnings"] == []
+    assert argv is None
+
+
+def test_catalog_unavailable_without_a_cache_runs_on_the_cli_default_model(
+    tmp_path: Path,
+) -> None:
+    result, argv, catalog_calls = run_resolving(tmp_path, [], seed=None, catalog_exit=1)
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[1:] == ["exec", *SOL_ARGV_TAIL, "Objective: resolve"]
+    payload = json.loads(result.stdout)
+    assert payload["model"] is None
+    assert payload["model_source"] == "cli-default"
+    assert payload["catalog_source"] == "none"
+    assert payload["effort"] == "xhigh"
+    assert len(payload["warnings"]) == 1
+    assert payload["warnings"][0].startswith("model catalog unavailable (")
+    assert payload["warnings"][0].endswith("running with the codex CLI's default model")
+    # Both the live and the bundled catalog were tried.
+    assert catalog_calls == ["debug models", "debug models --bundled"]
+    assert not (tmp_path / CACHE_FILE).exists()
+
+
+def test_catalog_unavailable_falls_back_to_a_stale_cache(tmp_path: Path) -> None:
+    two_days_ago = datetime.now(UTC) - timedelta(days=2)
+
+    result, argv, catalog_calls = run_resolving(
+        tmp_path, [], catalog_exit=1, fetched_at=two_days_ago
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[argv.index("--model") + 1] == SOL_ID
+    payload = json.loads(result.stdout)
+    assert payload["model_source"] == "resolved"
+    assert payload["catalog_source"] == "stale-cache"
+    assert len(payload["warnings"]) == 1
+    assert "using cached catalog from" in payload["warnings"][0]
+    assert catalog_calls  # it did try the live catalog first
+
+
+def test_now_decides_whether_the_cache_is_fresh(tmp_path: Path) -> None:
+    fetched = pinned_now()
+    fresh_now = (fetched + timedelta(hours=1)).isoformat()
+    expired_now = (fetched + timedelta(hours=13)).isoformat()
+
+    fresh, _, fresh_calls = run_resolving(
+        tmp_path, ["--now", fresh_now], fetched_at=fetched
+    )
+    expired, _, expired_calls = run_resolving(
+        tmp_path, ["--now", expired_now], fetched_at=fetched
+    )
+
+    assert fresh.returncode == 0, fresh.stdout
+    assert json.loads(fresh.stdout)["catalog_source"] == "cache"
+    assert fresh_calls == []
+    assert expired.returncode == 0, expired.stdout
+    expired_payload = json.loads(expired.stdout)
+    assert expired_payload["catalog_source"] == "live"
+    assert expired_calls == ["debug models"]
+    assert expired_payload["artifacts"][-1] == CACHE_FILE
+
+
+def test_the_cache_it_writes_is_not_reported_as_an_edit(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+
+    result, _, catalog_calls = run_resolving(tmp_path, [], seed=None)
+
+    assert result.returncode == 0, result.stdout
+    assert catalog_calls == ["debug models"]
+    payload = json.loads(result.stdout)
+    assert payload["edits"]["tracked"] is True
+    # Only the fake codex's own bookkeeping files may appear, never the cache.
+    reported = [
+        path
+        for bucket in ("changed_files", "created_files", "deleted_files")
+        for path in payload["edits"][bucket]
+    ]
+    assert not [path for path in reported if path.startswith(".claude/")], reported
+
+
+def test_a_missing_profile_is_exit_2_and_names_the_fix(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_codex(bin_dir, stdout="ok\n")
+    prompt_file = write_prompt(tmp_path, "Objective: no profile")
+
+    result = run_codex_consult(
+        tmp_path, ["--prompt-file", str(prompt_file)], path_prefix=bin_dir
+    )
+
+    assert result.returncode == 2, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"].startswith("codex plug-in not installed")
+    assert ".claude/skills/codex-system/" in payload["error"]
+    assert "claude-only edition" in payload["error"]
+
+
+def test_an_invalid_profile_is_exit_2(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_codex(bin_dir, stdout="ok\n")
+    prompt_file = write_prompt(tmp_path, "Objective: broken profile")
+    install_codex_profile(tmp_path)
+    profile = tmp_path / ".claude" / "skills" / "codex-system" / "cli.json"
+    broken = json.loads(profile.read_text(encoding="utf-8"))
+    broken["unknown_key"] = True
+    profile.write_text(json.dumps(broken), encoding="utf-8")
+
+    result = run_codex_consult(
+        tmp_path, ["--prompt-file", str(prompt_file)], path_prefix=bin_dir
+    )
+
+    assert result.returncode == 2, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"].startswith("codex plug-in profile invalid: ")
+
+
+def test_the_profile_supplies_the_default_sandbox_and_config_defaults(
+    tmp_path: Path,
+) -> None:
+    install_codex_profile(tmp_path)
+    profile = tmp_path / ".claude" / "skills" / "codex-system" / "cli.json"
+    custom = json.loads(profile.read_text(encoding="utf-8"))
+    custom["codex"]["default_sandbox"] = "workspace-write"
+    custom["codex"]["config_defaults"] = {"hide_agent_reasoning": "true"}
+    profile.write_text(json.dumps(custom), encoding="utf-8")
+
+    result, argv, _ = run_resolving(tmp_path, [])
+    explicit, explicit_argv, _ = run_resolving(tmp_path, ["--sandbox", "read-only"])
+
+    assert result.returncode == 0, result.stdout
+    assert argv is not None
+    assert argv[1:] == [
+        "exec",
+        "--model",
+        SOL_ID,
+        "--sandbox",
+        "workspace-write",
+        "--config",
+        "model_reasoning_effort=xhigh",
+        "--config",
+        "hide_agent_reasoning=true",
+        "Objective: resolve",
+    ]
+    assert json.loads(result.stdout)["sandbox"] == "workspace-write"
+    assert explicit.returncode == 0, explicit.stdout
+    assert explicit_argv is not None
+    assert explicit_argv[explicit_argv.index("--sandbox") + 1] == "read-only"
+    assert json.loads(explicit.stdout)["write_access"] is False
+
+
+def test_conflicting_model_flags_are_bad_args_and_spawn_no_catalog_call(
+    tmp_path: Path,
+) -> None:
+    conflicts = [
+        ["--model", "gpt-explicit", "--family", "sol"],
+        ["--model", "gpt-explicit", "--top"],
+        ["--family", "sol", "--top"],
+    ]
+    for index, conflict in enumerate(conflicts):
+        root = tmp_path / f"case-{index}"
+        root.mkdir()
+        result, argv, catalog_calls = run_resolving(root, conflict, seed=None)
+
+        assert result.returncode == 1, (conflict, result.stdout)
+        assert json.loads(result.stdout)["ok"] is False
+        assert argv is None
+        assert catalog_calls == []
+
+
+def test_effort_flag_with_a_caller_effort_config_is_bad_args(tmp_path: Path) -> None:
+    result, argv, catalog_calls = run_resolving(
+        tmp_path,
+        ["--effort", "low", "--config", "model_reasoning_effort=high"],
+        seed=None,
+    )
+
+    assert result.returncode == 1, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert "--effort" in payload["error"]
+    assert argv is None
+    assert catalog_calls == []
+
+
+def test_malformed_model_family_and_effort_values_are_bad_args(tmp_path: Path) -> None:
+    for flag, value in (
+        ("--model", "bad model;id"),
+        ("--family", "Not-Lower"),
+        ("--effort", "x1"),
+    ):
+        root = tmp_path / flag.lstrip("-")
+        root.mkdir()
+        result, argv, catalog_calls = run_resolving(root, [flag, value], seed=None)
+
+        assert result.returncode == 1, (flag, result.stdout)
+        assert json.loads(result.stdout)["ok"] is False
+        assert argv is None
+        assert catalog_calls == []
+
+
+def test_codex_missing_spawns_no_catalog_call_and_reports_the_profile_hint(
+    tmp_path: Path,
+) -> None:
+    prompt_file = write_prompt(tmp_path, "Objective: anything")
+    install_codex_profile(tmp_path)
+
+    result = run_codex_consult(
+        tmp_path, ["--prompt-file", str(prompt_file), "--top"], no_codex=True
+    )
+
+    assert result.returncode == 2, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["model_source"] is None
+    assert payload["warnings"] == []
+    assert not (tmp_path / CACHE_FILE).exists()

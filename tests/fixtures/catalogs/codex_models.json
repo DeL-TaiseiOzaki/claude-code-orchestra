@@ -1,0 +1,68 @@
+{
+  "models": [
+    {
+      "slug": "gpt-reserve",
+      "display_name": "Reserved",
+      "visibility": "hide",
+      "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]
+    },
+    {
+      "slug": "gpt-9-sol",
+      "display_name": "Hidden newer sol",
+      "visibility": "hide",
+      "supported_reasoning_levels": [{"effort": "low"}, {"effort": "xhigh"}]
+    },
+    {
+      "slug": "gpt-6.1-sol",
+      "display_name": "Sol 6.1",
+      "visibility": "list",
+      "supported_reasoning_levels": [
+        {"effort": "low", "description": "fast"},
+        {"effort": "medium", "description": "balanced"},
+        {"effort": "high", "description": "deep"},
+        {"effort": "xhigh", "description": "deepest"}
+      ]
+    },
+    {
+      "slug": "gpt-6.2-sol",
+      "display_name": "Sol 6.2",
+      "visibility": "list",
+      "supported_reasoning_levels": [
+        {"effort": "low", "description": "fast"},
+        {"effort": "medium", "description": "balanced"},
+        {"effort": "high", "description": "deep"},
+        {"effort": "xhigh", "description": "deepest"}
+      ]
+    },
+    {
+      "slug": "gpt-6.2-astra",
+      "display_name": "Astra 6.2",
+      "visibility": "list",
+      "supported_reasoning_levels": [
+        {"effort": "low", "description": "fast"},
+        {"effort": "medium", "description": "balanced"},
+        {"effort": "high", "description": "deep"},
+        {"effort": "xhigh", "description": "deepest"}
+      ]
+    },
+    {
+      "slug": "gpt-6.2-terra",
+      "display_name": "Terra 6.2",
+      "visibility": "list",
+      "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]
+    },
+    {
+      "slug": "codex-auto-review",
+      "display_name": "Auto review",
+      "visibility": "hide",
+      "supported_reasoning_levels": [{"effort": "medium"}]
+    },
+    {
+      "slug": "gpt-6.2-sol; touch pwned",
+      "display_name": "Malformed id",
+      "visibility": "list",
+      "supported_reasoning_levels": [{"effort": "high"}]
+    },
+    "not-an-object"
+  ]
+}

@@ -143,8 +143,8 @@ When the `openai/codex-plugin-cc` plugin is installed, use these structured work
 # Continue previous task
 /codex:rescue --resume apply the top fix from the last run
 
-# Use specific model/effort
-/codex:rescue --model gpt-5.5-mini --effort medium investigate the flaky test
+# Use specific effort
+/codex:rescue --effort medium investigate the flaky test
 ```
 
 ### D. Plugin vs Direct CLI Decision

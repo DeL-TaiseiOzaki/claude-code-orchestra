@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "cli": "antigravity",
+  "display_name": "Antigravity CLI",
+  "executable": "agy",
+  "wrapper": "cli_consult.py",
+  "install_hint": "install the Antigravity CLI so that `agy` is on PATH",
+  "model_policy": {
+    "family": "neon",
+    "top_family": "carbon",
+    "effort": "high",
+    "effort_in_id": true,
+    "catalog_kind": "agy-lines",
+    "catalog_commands": [
+      {"source": "live", "argv": ["agy", "models"], "timeout_sec": 20}
+    ],
+    "cache_ttl_sec": 43200,
+    "degraded_cache_ttl_sec": 600
+  },
+  "headless": {
+    "prompt_flag": "-p",
+    "output_args": ["--output-format", "json"],
+    "output_parser": "agy-json",
+    "timeout_flag": "--print-timeout",
+    "timeout_margin_sec": 15,
+    "read_only_args": ["--mode", "plan"],
+    "write_args": [],
+    "model_flag": "--model",
+    "resume_flag": null
+  }
+}

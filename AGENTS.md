@@ -21,8 +21,8 @@ Where to go next, only as the task needs it:
 |---------|------|
 | Any agent needing tier details | [`.claude/rules/tiers.md`](.claude/rules/tiers.md) |
 | Any agent needing shared standards | [`.claude/rules/`](.claude/rules/) -- coding, testing, security, delegation |
-| Codex | [`.codex/AGENTS.md`](.codex/AGENTS.md) -- model, sandbox, enabled skills |
-| Antigravity | [`.agents/AGENTS.md`](.agents/AGENTS.md) -- headless behaviour and limits |
+| Codex | [`.claude/skills/codex-system/SKILL.md`](.claude/skills/codex-system/SKILL.md) -- Codex plug-in: model policy, sandbox, wrapper flags |
+| Antigravity | [`.claude/skills/antigravity-system/SKILL.md`](.claude/skills/antigravity-system/SKILL.md) -- Antigravity plug-in: model policy, access modes, limits |
 
 `.claude/` contains the canonical detailed rules and capabilities. Claude Code
 is the default main agent; the active main is recorded in
@@ -55,6 +55,8 @@ logs. Delegate these unless the user explicitly requests otherwise.
 - `codex-debugger`: root-cause analysis for errors and failed checks.
 - Codex CLI / Tier 2 `sol`: design, planning, complex implementation, and deep
   debugging. Its work must be independently verified.
+- Antigravity CLI: Tier 1 peer executor reached through `cli_consult.py`; its
+  work is verified like any other delegated run.
 - `fable-advisor` / Tier 3 `fable`: rare arbitration, unblocking, and final
   review of large changes; may land the resolution when handing it back down
   would repeat the failure that escalated to it.
@@ -96,7 +98,7 @@ Use the canonical workflows in `.claude/skills/`:
 - Project context: `init`, `design-tracker`, `checkpointing`, `catchup`.
 - Delivery: `feature`, `plan`, `tdd`, `team-execute`, `troubleshoot`, `simplify`.
 - Investigation: `spike`, `research-lib`, `update-lib-docs`.
-- Codex integration: `codex-system`.
+- CLI plug-ins: `codex-system` (Codex), `antigravity-system` (Antigravity).
 
 Each skill's `SKILL.md` is the executable contract. Use a skill when its name or
 trigger matches the request; do not copy its full procedure into this file.
@@ -158,14 +160,13 @@ task before acting.
   — nothing in it requires opening another file first — and it is a real file,
   never a symlink. No `CLAUDE.md` may sit beside it, because Claude Code would
   load that instead and never read this contract.
-- `.agents/` holds the tool-neutral subagent schema — `AGENTS.md` (the CLI
-  subagent contract), `tiers.md`, `INDEX.md`, `change_main.md`, `check.sh`, and
-  the `workflows/` adapters for non-Claude CLIs.
-- `.codex/` holds Codex's own schema — `AGENTS.md` and `config.toml`, whose
-  `skills.config` `path=` entries point directly at `.claude/skills/`.
-- Shared content is referenced by path, never copied: no rules, hooks, docs,
-  logs, or checkpoints are mirrored into `.agents/` or `.codex/`.
-  `scripts/check.sh` verifies the boundary.
+- The template ships no `.agents/`, `.codex/`, or `.gemini/` directory. Each
+  external CLI is a self-contained plug-in under `.claude/skills/<cli>-system/`:
+  a `SKILL.md` for callers plus a `cli.json` profile holding its version-free
+  model policy (family, effort, top family). Deleting that directory disables
+  the CLI. A project may still keep its own files in those native folders.
+- Shared content is referenced by path, never copied. `scripts/check.sh`
+  verifies the boundary.
 - Cross-CLI subagent calls go through the shared wrappers
   (`.claude/skills/_shared/cli_consult.py` for Claude Code and Antigravity,
   `codex_consult.py` for Codex), never a raw headless shell-out. The wrappers
@@ -226,7 +227,7 @@ a stalled call has no deadline.
 |--------|-----------|-------|
 | Claude Code | `python3 .claude/skills/_shared/cli_consult.py --cli claude --prompt-file <path>` | Wraps `claude -p --output-format json`; returns the envelope's `result` as the response and its `session_id` for chaining via `--resume` |
 | Codex | `python3 .claude/skills/_shared/codex_consult.py --prompt-file <path>` | Wraps `codex exec`; sandbox modes and `--config` overrides are validated there. Flags and exit codes: `.claude/skills/codex-system/SKILL.md` |
-| Antigravity | `python3 .claude/skills/_shared/cli_consult.py --cli antigravity --prompt-file <path>` | Wraps `agy -p`; text output is captured verbatim and the exit code is the success signal. Its headless mode auto-approves every tool call, so it cannot be confined from the caller and refuses `--read-only` |
+| Antigravity | `python3 .claude/skills/_shared/cli_consult.py --cli antigravity --prompt-file <path>` | Wraps `agy -p` with `--output-format json`; a `status` other than `SUCCESS` fails the call and refused actions are reported as `denied_actions`. Details: `.claude/skills/antigravity-system/SKILL.md` |
 
 Both wrappers share one contract: prompt via `--prompt-file`/`--prompt-stdin`
 as a single argv element (no shell), stdin closed, a timeout, stdout and stderr
@@ -237,12 +238,10 @@ codes `0` ok / `1` bad args / `2` CLI not on PATH / `3` failed or timed out.
 Rules:
 
 - **Access is unrestricted by default, stated explicitly, and restricted by
-  opt-in.** The wrapper default matches what the callee's own configuration
-  already grants — `.codex/config.toml` sets `sandbox_mode =
-  "danger-full-access"` — so the access an agent has no longer depends on
-  which of the two paths reached it. A wrapper that substituted something
-  stricter than the CLI a caller would have run by hand made the two disagree,
-  and the disagreement was invisible from the call site.
+  opt-in.** The wrapper default matches what each CLI grants when run by hand
+  (Codex: `--sandbox danger-full-access`), so the access an agent has does not
+  depend on which path reached it. A wrapper stricter than the CLI a caller
+  would have run by hand made the two disagree, invisibly at the call site.
 
   The flag is still always sent explicitly, so what was granted is readable in
   the command rather than inherited from a config file, and it can never be
@@ -252,7 +251,7 @@ Rules:
   |--------|------------------------|------------------|
   | Claude Code | `--permission-mode bypassPermissions` | `cli_consult.py --read-only` → `--permission-mode plan` |
   | Codex | `codex_consult.py` default `--sandbox danger-full-access` | `--sandbox read-only` (or `workspace-write` for a middle ground) |
-  | Antigravity | headless auto-approves every tool call; nothing to pass | **not supported** — `--read-only` is refused rather than accepted and ignored |
+  | Antigravity | no `--mode` flag: the CLI's own default mode | `cli_consult.py --read-only` → `--mode plan`; plan mode is a policy, not a sandbox, so any recorded edit fails the call |
 
   Planning, design, and review consultations should still pass the read-only
   opt-in where the callee supports it. Unrestricted is the default because it
@@ -269,8 +268,10 @@ Rules:
   when the call starts is excluded, so it is never misattributed to the
   callee.
 
-- Pin the model with `--model` when the tier matters (Codex reads `CODEX_MODEL`;
-  omitting `--model` for a peer CLI keeps that CLI's own default).
+- Never pin a model version. The plug-in wrappers resolve the newest model of
+  the profile's family at its effort on every call (Codex `sol` at `xhigh`,
+  Antigravity `neon` at `high`); `--top` selects the top family (Codex `astra`,
+  Antigravity `carbon`). `--model` is an explicit per-call override only.
 - Bound the call: keep the wrapper's timeout, and cap agentic turns for
   long-running peers where the callee supports it (e.g.
   `--cli-arg --max-turns --cli-arg 8` for Claude Code). With no sandbox in the

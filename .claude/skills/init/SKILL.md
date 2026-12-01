@@ -49,7 +49,8 @@ Read these fields before writing anything:
 - `manifests` — every checked filename with an explicit `true`/`false`, so
   "checked and absent" is never mistaken for "never checked".
 - `agent_bootstrap` — `agents_md`, `no_claude_md_shadow`, `state_md`,
-  `claude_agents_dir`, `claude_skills_dir`, `cli_subagent_contract`.
+  `claude_agents_dir`, `claude_skills_dir`, `cli_subagent_contract` (root
+  `AGENTS.md` carries `## Cross-CLI Subagent Invocation`).
 
 Exit codes: `0` normal · `1` bad arguments, including a `--project-root` that is
 not a directory · `2` the agent bootstrap is invalid — `ok: false` and `error`

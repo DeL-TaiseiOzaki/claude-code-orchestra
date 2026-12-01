@@ -34,7 +34,7 @@ codex login status
 | high            | 600s                |
 | xhigh           | 900s                |
 
-Pass `--timeout <sec>` to the wrapper to match the table above (default: 600s). For the underlying MCP server integration, configure in config.toml:
+Pass `--timeout <sec>` to the wrapper to match the table above (default: 600s). For the underlying MCP server integration, configure in your user-level `~/.codex/config.toml`:
 ```toml
 [mcp_servers.codex]
 tool_timeout_sec = 600
@@ -51,7 +51,7 @@ python3 .claude/skills/_shared/codex_consult.py \
 
 ## Excessive Reasoning Output
 
-The wrapper never prints raw stderr to the console — it captures stderr to a `{label}.err.log` file next to the response (its path is reported as `stderr_file` in the JSON result) instead of discarding or inlining it, so a verbose or crashed run is never mistaken for a quiet success. To reduce the volume Codex itself produces, configure in config.toml:
+The wrapper never prints raw stderr to the console — it captures stderr to a `{label}.err.log` file next to the response (its path is reported as `stderr_file` in the JSON result) instead of discarding or inlining it, so a verbose or crashed run is never mistaken for a quiet success. To reduce the volume Codex itself produces, configure in your user-level `~/.codex/config.toml`:
 ```toml
 hide_agent_reasoning = true
 ```
@@ -70,7 +70,7 @@ codex sessions show {SESSION_ID}
 
 | Error | Cause | Solution |
 |-------|-------|----------|
-| Permission denied | Write attempted while the wrapper defaulted to `--sandbox read-only` | Pass `--sandbox workspace-write` or `--sandbox danger-full-access` explicitly — the wrapper always defaults to `read-only` and never falls back to the project's `.codex/config.toml` default |
+| Permission denied | The call passed `--sandbox read-only` or `workspace-write` | Omit `--sandbox` (default `danger-full-access`) or pass it explicitly |
 | Network blocked | Sandbox restriction | Pass `--sandbox danger-full-access` explicitly (with caution) |
 
 ## Out of Memory

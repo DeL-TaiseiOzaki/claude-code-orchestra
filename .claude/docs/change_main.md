@@ -15,11 +15,10 @@ available as executors or advisors when their capabilities fit the task.
 - `.claude/` remains the physical source for rules, skills, agent definitions,
   hooks, state, and docs, whichever runtime is main.
 - Root `AGENTS.md` remains the single contract every runtime auto-loads: it
-  carries both the main-agent and the CLI-agent contract. `.agents/AGENTS.md`
-  and `.codex/AGENTS.md` stay short per-runtime adapters. All are real files,
+  carries both the main-agent and the CLI-agent contract. It is a real file,
   and no `CLAUDE.md` exists — Claude Code reads `AGENTS.md` only when none does.
-- Rules, skills, agent definitions, hooks, state, and docs are not copied into
-  `.agents/` or `.codex/`; those directories reference `.claude/` by path.
+- Rules, skills, agent definitions, hooks, state, and docs are never copied
+  into another runtime's native directory; the template ships none.
 - Machine-readable native settings remain in each product's required path and
   are not symlinked across incompatible products.
 - Changing the main agent must not silently broaden permissions or remove a
@@ -33,9 +32,9 @@ available as executors or advisors when their capabilities fit the task.
 2. Verify that the target runtime is installed and can read root `AGENTS.md`,
    `.claude/STATE.md`, relevant `.claude/rules/`, and its supported skills.
 3. Inspect the target runtime's current native discovery/configuration
-   requirements. Add only the minimum native config needed and point it directly
-   to root `AGENTS.md` or `.agents/` where supported; do not invent integration
-   surfaces in advance for runtimes that are not being activated.
+   requirements. Add only the minimum native config needed, in that runtime's
+   documented path, pointing to root `AGENTS.md` or `.claude/` content where
+   supported. That config is project-owned; the template does not ship it.
 4. Update only the `## Main Agent` value in `.claude/STATE.md`.
 5. Map main-agent responsibilities to the target runtime. Keep Claude Code,
    Codex, Antigravity, or any former main available as an executor when its

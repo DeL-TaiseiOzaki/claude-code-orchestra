@@ -10,28 +10,14 @@ TEMPLATE_OWNED_DIRS=(
     ".claude/agents"
     ".claude/hooks"
 )
-# Runtime content that pre-2.0 installations kept under .agents/. The main
-# agent runtime is now physically owned by .claude/, so these paths are stale.
-# They are reported as conflicts and only removed after the user accepts the
-# backup, never migrated silently.
-LEGACY_RUNTIME_PATHS=(
-    ".agents/workflows"
-    ".agents/rules"
-    ".agents/skills"
-    ".agents/agents"
-    ".agents/hooks"
-    ".agents/docs"
-    ".agents/logs"
-    ".agents/checkpoints"
-    ".agents/STATE.md"
-    ".codex/skills"
-)
+# .agents/, .codex/ and .gemini/ belong to the project (Codex and Antigravity
+# read their own native skills and rules there), so the installer never touches
+# them. Files that earlier template versions shipped there are retired by
+# scripts/update.sh, which removes only unchanged copies.
 # Template-owned files that no template-owned directory already covers.
 # `.claude/rules/`, `.claude/skills/`, `.claude/agents/`, `.claude/hooks/`,
 # above are replaced wholesale, so their contents must not be repeated here.
 TEMPLATE_OWNED_FILES=(
-    ".agents/AGENTS.md"
-    ".codex/AGENTS.md"
     ".claude/docs/INDEX.md"
     ".claude/docs/change_main.md"
     ".claude/docs/CODEX_HANDOFF_PLAYBOOK.md"
@@ -48,7 +34,6 @@ TEMPLATE_OWNED_FILES=(
 # beside them. Format: "<settings-path>:<candidate-path>".
 NATIVE_SETTINGS=(
     ".claude/settings.json:.claude/settings.orchestra.json"
-    ".codex/config.toml:.codex/config.orchestra.toml"
 )
 PROJECT_FILES_IF_MISSING=(
     ".claude/STATE.md"
@@ -58,7 +43,6 @@ PROJECT_FILES_IF_MISSING=(
 GITIGNORE_ENTRIES=(
     ".claude/settings.local.json"
     ".claude/settings.orchestra.json"
-    ".codex/config.orchestra.toml"
     "CLAUDE.local.md"
     ".claude/logs/"
     ".claude/checkpoints/"
@@ -134,8 +118,7 @@ require_source_paths() {
     local path
     for path in "${TEMPLATE_OWNED_DIRS[@]}" \
         "${TEMPLATE_OWNED_FILES[@]}" "${PROJECT_FILES_IF_MISSING[@]}" \
-        "AGENTS.md" ".claude/settings.json" ".codex/config.toml" \
-        "VERSION"; do
+        "AGENTS.md" ".claude/settings.json" "VERSION"; do
         if [[ ! -e "${SOURCE_ROOT}/${path}" && ! -L "${SOURCE_ROOT}/${path}" ]]; then
             error "Template source is incomplete: ${path} is missing."
             exit 1
@@ -164,7 +147,6 @@ validate_destination_paths() {
     local path resolved parent component current
     local paths=(
         "${TEMPLATE_OWNED_DIRS[@]}"
-        "${LEGACY_RUNTIME_PATHS[@]}"
         "${TEMPLATE_OWNED_FILES[@]}"
         "${PROJECT_FILES_IF_MISSING[@]}"
         "AGENTS.md"
@@ -173,8 +155,6 @@ validate_destination_paths() {
         ".claude/settings.json"
         ".claude/settings.orchestra.json"
         ".claude/orchestra-version"
-        ".codex/config.toml"
-        ".codex/config.orchestra.toml"
         ".gitignore"
     )
     for path in "${paths[@]}"; do
@@ -204,7 +184,6 @@ validate_project_files() {
         "AGENTS.md"
         "CLAUDE.md"
         ".claude/settings.json"
-        ".codex/config.toml"
         ".claude/STATE.md"
         ".claude/docs/DESIGN.md"
         ".gitignore"
@@ -235,8 +214,7 @@ validate_project_files() {
 
 collect_conflicts() {
     local path
-    for path in "${TEMPLATE_OWNED_DIRS[@]}" "${LEGACY_RUNTIME_PATHS[@]}" \
-        "${TEMPLATE_OWNED_FILES[@]}"; do
+    for path in "${TEMPLATE_OWNED_DIRS[@]}" "${TEMPLATE_OWNED_FILES[@]}"; do
         if [[ -e "${TARGET_ROOT}/${path}" || -L "${TARGET_ROOT}/${path}" ]]; then
             CONFLICTS+=("${path}")
         fi
@@ -316,17 +294,13 @@ copy_owned_paths() {
         "${TARGET_ROOT}/scripts/install.sh" "${TARGET_ROOT}/scripts/update.sh"
 }
 
-remove_legacy_runtime_paths() {
-    local path
-    for path in "${LEGACY_RUNTIME_PATHS[@]}" "CLAUDE.md"; do
-        if [[ "${path}" == "CLAUDE.md" && ! -L "${TARGET_ROOT}/CLAUDE.md" ]]; then
-            continue
-        fi
-        if [[ -e "${TARGET_ROOT}/${path}" || -L "${TARGET_ROOT}/${path}" ]]; then
-            rm -rf -- "${TARGET_ROOT:?}/${path}"
-            info "Removed legacy path ${path}"
-        fi
-    done
+# The pre-2.0 CLAUDE.md -> AGENTS.md link was reported as a conflict and
+# backed up; remove the link itself (never what it points to).
+remove_legacy_claude_symlink() {
+    if [[ -L "${TARGET_ROOT}/CLAUDE.md" ]]; then
+        rm -f -- "${TARGET_ROOT:?}/CLAUDE.md"
+        info "Removed legacy path CLAUDE.md"
+    fi
 }
 
 copy_project_files_if_missing() {
@@ -421,6 +395,28 @@ install_settings() {
         warn "Preserved existing ${settings_path}."
         warn "Merge required Orchestra settings from ${candidate_path}, then delete the candidate."
     done
+
+    warn_codex_model_pin
+}
+
+# Orchestra resolves the Codex model on every call; an env.CODEX_MODEL pin in
+# settings.json overrides that. settings.json is project-owned, so the pin is
+# only reported, never removed.
+warn_codex_model_pin() {
+    local settings="${TARGET_ROOT}/.claude/settings.json"
+    local value=""
+    [[ -f "${settings}" && ! -L "${settings}" ]] || return 0
+
+    if ! value="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("env",{}).get("CODEX_MODEL",""))' "${settings}" 2>/dev/null)"; then
+        value=""
+        if grep -q '"CODEX_MODEL"' "${settings}" 2>/dev/null; then
+            value="<unparsed>"
+        fi
+    fi
+    [[ -n "${value}" ]] || return 0
+
+    warn ".claude/settings.json sets env.CODEX_MODEL=${value}, which pins Codex to one model version."
+    warn "Orchestra now resolves the newest model of the Codex plug-in's family on every call; remove env.CODEX_MODEL to follow it. This script never edits settings.json."
 }
 
 install_version_marker() {
@@ -470,7 +466,7 @@ main() {
     collect_conflicts
     confirm_install
     backup_conflicts
-    remove_legacy_runtime_paths
+    remove_legacy_claude_symlink
     copy_owned_paths
     copy_project_files_if_missing
     install_agent_files

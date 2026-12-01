@@ -23,6 +23,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".claude" / "skills" / "init" / "detect_stack.py"
+CLI_CONTRACT_HEADING = "## Cross-CLI Subagent Invocation"
 
 
 def run(root: Path, *extra: str) -> tuple[int, dict, str]:
@@ -42,12 +43,12 @@ def project(tmp_path: Path) -> Path:
     """A fixture repository with a complete, valid agent bootstrap.
 
     Mirrors what ``scripts/check.sh`` verifies: the root ``AGENTS.md``
-    contract, shared state, the CLI-subagent contract, and both native runtime
+    contract (including its CLI-subagent heading), shared state, and both native runtime
     directories. No ``CLAUDE.md`` exists, because one would shadow AGENTS.md.
     """
-    (tmp_path / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
-    (tmp_path / ".agents").mkdir()
-    (tmp_path / ".agents" / "AGENTS.md").write_text("# CLI\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        f"# AGENTS\n\n{CLI_CONTRACT_HEADING}\n", encoding="utf-8"
+    )
     state = tmp_path / ".claude" / "STATE.md"
     state.parent.mkdir(parents=True)
     state.write_text("# Agent State\n\n## Repository Identity\n", encoding="utf-8")
@@ -344,7 +345,22 @@ def test_a_nested_claude_md_fails_the_bootstrap(project: Path) -> None:
 
 
 def test_missing_cli_subagent_contract_fails_the_bootstrap(project: Path) -> None:
-    (project / ".agents" / "AGENTS.md").unlink()
+    agents_md = project / "AGENTS.md"
+    agents_md.write_text(
+        agents_md.read_text(encoding="utf-8").replace(CLI_CONTRACT_HEADING + "\n", ""),
+        encoding="utf-8",
+    )
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["agent_bootstrap"]["cli_subagent_contract"] is False
+
+
+def test_inline_mention_of_the_cli_contract_heading_is_not_the_heading(
+    project: Path,
+) -> None:
+    (project / "AGENTS.md").write_text(
+        f"# AGENTS\n\nsee `{CLI_CONTRACT_HEADING}` below\n", encoding="utf-8"
+    )
     code, payload, _ = run(project)
     assert code == 2
     assert payload["agent_bootstrap"]["cli_subagent_contract"] is False

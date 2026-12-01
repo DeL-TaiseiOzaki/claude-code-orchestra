@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check.sh -- Consistency checker for the repository's agent contracts.
-# Validates shared contracts, bootstraps, tier IDs, model coherence, and updater config.
+# Validates shared contracts, bootstraps, tier IDs, version-free model policy, CLI plug-in
+# profiles, and updater config.
 # Exit 0 only if all checks pass.
 set -euo pipefail
 
@@ -73,78 +74,62 @@ check_tier_ids() {
 check "Tier IDs present in tiers.md" check_tier_ids
 
 # --------------------------------------------------------------------------
-# 3) Model coherence: CODEX_MODEL in settings.json == model in config.toml
-#    == fallback values in ${CODEX_MODEL:-...} across .claude/ and .codex/
-#    (gpt-5.5-mini is excluded from comparison)
+# 3a) No pinned model versions in template-owned files. Models are resolved per
+#     call from each CLI plug-in's family policy (cli.json), so a version
+#     literal here is a pin that goes stale. The scope is template-owned paths
+#     only: this script ships downstream, and project docs may name models.
 # --------------------------------------------------------------------------
-check_model_coherence() {
-    local settings="${ROOT}/.claude/settings.json"
-    local config="${ROOT}/.codex/config.toml"
-    local ok=true
+check_no_model_version_literals() {
+    local -a scope=(
+        "${ROOT}/AGENTS.md"
+        "${ROOT}/.claude/rules"
+        "${ROOT}/.claude/skills"
+        "${ROOT}/.claude/agents"
+        "${ROOT}/.claude/hooks"
+        "${ROOT}/.claude/docs/INDEX.md"
+        "${ROOT}/.claude/docs/change_main.md"
+        "${ROOT}/.claude/docs/CODEX_HANDOFF_PLAYBOOK.md"
+    )
+    local -a existing=()
+    local entry
+    for entry in "${scope[@]}"; do
+        [[ -e "${entry}" ]] && existing+=("${entry}")
+    done
+    ((${#existing[@]} > 0)) || return 0
 
-    # Extract CODEX_MODEL from settings.json
-    local settings_model
-    settings_model=$(python3 -c "
-import json, sys
-with open('${settings}') as f:
-    d = json.load(f)
-print(d.get('env', {}).get('CODEX_MODEL', ''))
-" 2>/dev/null)
-
-    if [[ -z "${settings_model}" ]]; then
-        echo "  Could not read CODEX_MODEL from ${settings}"
+    local hits
+    hits=$(grep -rnE '(^|[^A-Za-z0-9_])(gpt|gemini)-[0-9]' \
+        --include='*.md' --include='*.py' --include='*.sh' \
+        --include='*.json' --include='*.toml' \
+        "${existing[@]}" 2>/dev/null || true)
+    if [[ -n "${hits}" ]]; then
+        local hit_file hit_line
+        while IFS=: read -r hit_file hit_line _; do
+            echo "  Version literal: ${hit_file#"${ROOT}/"}:${hit_line}"
+        done <<< "${hits}"
         return 1
     fi
-
-    # Extract model from config.toml (simple grep; avoids toml parser dep)
-    local config_model
-    config_model=$(grep -E '^model\s*=' "${config}" | head -1 | sed 's/.*=\s*"\(.*\)"/\1/')
-
-    if [[ -z "${config_model}" ]]; then
-        echo "  Could not read model from ${config}"
-        return 1
-    fi
-
-    # Compare settings vs config
-    if [[ "${settings_model}" != "${config_model}" ]]; then
-        echo "  Mismatch: settings.json CODEX_MODEL=${settings_model} vs config.toml model=${config_model}"
-        ok=false
-    fi
-
-    # Extract distinct fallback values from ${CODEX_MODEL:-...} patterns
-    local fallbacks
-    fallbacks=$(grep -rhoE '\$\{CODEX_MODEL:-[^}]+\}' "${ROOT}/.claude/" "${ROOT}/.codex/" 2>/dev/null \
-        | sed 's/.*:-\(.*\)}/\1/' \
-        | sort -u \
-        | grep -v 'gpt-5.5-mini' || true)
-
-    while IFS= read -r fb; do
-        [[ -z "${fb}" ]] && continue
-        if [[ "${fb}" != "${settings_model}" ]]; then
-            echo "  Mismatch: fallback ${fb} != CODEX_MODEL ${settings_model}"
-            ok=false
-        fi
-    done <<< "${fallbacks}"
-
-    # The shared Codex wrapper carries the same fallback in Python, so it has
-    # to move with the single centralized model value too.
-    local consult="${ROOT}/.claude/skills/_shared/codex_consult.py"
-    if [[ -f "${consult}" ]]; then
-        local consult_model
-        consult_model=$(grep -E '^DEFAULT_MODEL\s*=' "${consult}" \
-            | head -1 | sed 's/.*=\s*"\(.*\)"/\1/')
-        if [[ -z "${consult_model}" ]]; then
-            echo "  Could not read DEFAULT_MODEL from codex_consult.py"
-            ok=false
-        elif [[ "${consult_model}" != "${settings_model}" ]]; then
-            echo "  Mismatch: codex_consult.py DEFAULT_MODEL=${consult_model} != CODEX_MODEL ${settings_model}"
-            ok=false
-        fi
-    fi
-
-    ${ok}
 }
-check "Model coherence" check_model_coherence
+check "No pinned model versions" check_no_model_version_literals
+
+# --------------------------------------------------------------------------
+# 3b) Every CLI plug-in profile (.claude/skills/*/cli.json) is valid. A project
+#     that deleted a plug-in simply has fewer profiles; none at all is fine.
+# --------------------------------------------------------------------------
+check_cli_plugins() {
+    local -a profiles=()
+    local profile
+    for profile in "${ROOT}"/.claude/skills/*/cli.json; do
+        [[ -e "${profile}" ]] && profiles+=("${profile}")
+    done
+    if ((${#profiles[@]} == 0)); then
+        echo "  No CLI plug-ins installed"
+        return 0
+    fi
+    python3 "${ROOT}/.claude/skills/_shared/model_resolver.py" \
+        --project-root "${ROOT}" --check-profiles
+}
+check "CLI plug-in profiles valid" check_cli_plugins
 
 # --------------------------------------------------------------------------
 # 4) Template-owned runtime subdirectories are listed in SAFE_DIRS
@@ -226,7 +211,8 @@ check_root_contract() {
 
     # Runtime adapters stay reachable from the one contract every CLI loads.
     local reference
-    for reference in ".agents/AGENTS.md" ".codex/AGENTS.md" \
+    for reference in ".claude/skills/codex-system/SKILL.md" \
+        ".claude/skills/antigravity-system/SKILL.md" \
         ".claude/rules/tiers.md"; do
         grep -Fq "${reference}" "${contract}" || {
             echo "  Missing route in root AGENTS.md: ${reference}"
@@ -325,8 +311,10 @@ check_bootstrap_references() {
 check "Bootstrap references" check_bootstrap_references
 
 # --------------------------------------------------------------------------
-# 7) Runtime layout: .claude/ is the physical source, .agents/ and .codex/
-#    carry subagent schema only
+# 7) Runtime layout: .claude/ is the physical source. Native CLI directories
+#    (.agents/, .codex/, .gemini/) are project-owned and are not policed here:
+#    this script ships downstream, and the template-only "ships none" invariant
+#    lives in the template's own tests.
 # --------------------------------------------------------------------------
 check_native_boundaries() {
     local ok=true
@@ -342,24 +330,11 @@ check_native_boundaries() {
     # The layout is symlink-free: every contract file is a real file so the
     # checkout survives filesystems and CI runners that do not honour symlinks.
     local real_file
-    for real_file in AGENTS.md .agents/AGENTS.md .codex/AGENTS.md \
+    for real_file in AGENTS.md \
         .claude/STATE.md .claude/rules/tiers.md .claude/docs/INDEX.md \
         .claude/docs/change_main.md; do
         if [[ ! -f "${ROOT}/${real_file}" || -L "${ROOT}/${real_file}" ]]; then
             echo "  Must be a real file, not a symlink or missing: ${real_file}"
-            ok=false
-        fi
-    done
-
-    # Shared runtime content must not be duplicated back into the subagent
-    # schema directories.
-    local forbidden_path
-    for forbidden_path in \
-        .agents/rules .agents/skills .agents/agents .agents/hooks \
-        .agents/docs .agents/logs .agents/checkpoints .agents/STATE.md \
-        .codex/skills; do
-        if [[ -e "${ROOT}/${forbidden_path}" || -L "${ROOT}/${forbidden_path}" ]]; then
-            echo "  Runtime content duplicated into a subagent schema directory: ${forbidden_path}"
             ok=false
         fi
     done
@@ -372,33 +347,11 @@ check_native_boundaries() {
             *) echo "  Unexpected .claude entry: ${native_entry}"; ok=false ;;
         esac
     done < <(find "${ROOT}/.claude" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
-    while IFS= read -r native_entry; do
-        case "${native_entry}" in
-            config.toml|config.orchestra.toml|AGENTS.md) ;;
-            *) echo "  Unexpected .codex entry: ${native_entry}"; ok=false ;;
-        esac
-    done < <(find "${ROOT}/.codex" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
-    # .agents/ is Antigravity's native directory and holds exactly one thing:
-    # the CLI-subagent contract it loads. Shared policy lives under .claude/
-    # and is referenced by path.
-    while IFS= read -r native_entry; do
-        if [[ "${native_entry}" != "AGENTS.md" ]]; then
-            echo "  Unexpected .agents entry: ${native_entry}"
-            ok=false
-        fi
-    done < <(find "${ROOT}/.agents" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
 
     if [[ ! -f "${ROOT}/.claude/settings.json" ]] ||
         ! grep -Fq '.claude/hooks/' "${ROOT}/.claude/settings.json" ||
         grep -Fq '.agents/hooks/' "${ROOT}/.claude/settings.json"; then
         echo "  Claude settings must reference .claude/hooks directly"
-        ok=false
-    fi
-    if [[ ! -f "${ROOT}/.codex/config.toml" ]] ||
-        ! grep -Fq '.claude/skills/context-loader' "${ROOT}/.codex/config.toml" ||
-        ! grep -Fq '.claude/skills/design-tracker' "${ROOT}/.codex/config.toml" ||
-        grep -Fq '.codex/skills/' "${ROOT}/.codex/config.toml"; then
-        echo "  Codex config must reference canonical .claude skills directly"
         ok=false
     fi
 
@@ -428,7 +381,7 @@ check_skill_scripts() {
     # 8a) Every .claude/skills/**.py|.sh path mentioned in shared markdown resolves.
     local referenced
     referenced=$(grep -rhoE "${doc_scope[@]}" '\.claude/skills/[A-Za-z0-9_/-]+\.(py|sh)' \
-        "${ROOT}/.claude" "${ROOT}/.agents" "${ROOT}/.codex" 2>/dev/null | sort -u || true)
+        "${ROOT}/.claude" 2>/dev/null | sort -u || true)
     referenced+=$'\n'
     referenced+=$(grep -rhoE '\.claude/skills/[A-Za-z0-9_/-]+\.(py|sh)' \
         "${ROOT}/AGENTS.md" "${ROOT}/README.md" 2>/dev/null | sort -u || true)
@@ -449,7 +402,7 @@ check_skill_scripts() {
         [[ -z "${script}" ]] && continue
         local rel="${script#"${ROOT}/"}"
         if ! grep -rqF "${doc_scope[@]}" "$(basename "${rel}")" \
-            "${ROOT}/.claude" "${ROOT}/.agents" "${ROOT}/README.md" 2>/dev/null; then
+            "${ROOT}/.claude" "${ROOT}/README.md" 2>/dev/null; then
             echo "  Bundled script is not documented in any markdown: ${rel}"
             ok=false
         fi

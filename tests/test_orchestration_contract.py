@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -120,11 +121,20 @@ def test_root_agents_md_is_the_self_contained_cli_contract() -> None:
     ):
         assert count_headings(content, section) == 1
     for route in (
-        ".agents/AGENTS.md",
-        ".codex/AGENTS.md",
+        ".claude/skills/codex-system/SKILL.md",
+        ".claude/skills/antigravity-system/SKILL.md",
         ".claude/rules/tiers.md",
     ):
         assert route in content
+    # The template ships no native CLI directory, so the contract must not
+    # route through one, and must not mention the retired model pin.
+    for retired in (
+        ".codex/AGENTS.md",
+        ".agents/AGENTS.md",
+        ".codex/config.toml",
+        "CODEX_MODEL",
+    ):
+        assert retired not in content, f"AGENTS.md still mentions {retired}"
     for policy_heading in REQUIRED_HEADINGS:
         assert policy_heading in content
 
@@ -146,12 +156,14 @@ def test_contract_files_are_real_files_not_symlinks() -> None:
     runner that does not honour symlinks must still carry every contract."""
     for relative_path in (
         "AGENTS.md",
-        ".agents/AGENTS.md",
-        ".codex/AGENTS.md",
         ".claude/STATE.md",
         ".claude/rules/tiers.md",
         ".claude/docs/INDEX.md",
         ".claude/docs/change_main.md",
+        ".claude/skills/codex-system/SKILL.md",
+        ".claude/skills/codex-system/cli.json",
+        ".claude/skills/antigravity-system/SKILL.md",
+        ".claude/skills/antigravity-system/cli.json",
     ):
         path = REPO_ROOT / relative_path
         assert path.is_file()
@@ -179,15 +191,16 @@ def test_main_agent_change_runbook_is_present_but_not_mandatory_read() -> None:
     assert "Claude Code" in read_repo_file(".claude/STATE.md")
 
 
-def test_subagent_schema_directories_hold_no_runtime_content() -> None:
-    """`.agents/` and `.codex/` are Antigravity's and Codex's native
-    directories. Each holds that runtime's entry contract and nothing else:
-    shared policy lives under `.claude/` and is referenced by path."""
-    agents_entries = {path.name for path in (REPO_ROOT / ".agents").iterdir()}
-    assert agents_entries == {"AGENTS.md"}
-
-    codex_entries = {path.name for path in (REPO_ROOT / ".codex").iterdir()}
-    assert codex_entries == {"config.toml", "AGENTS.md"}
+def test_template_ships_no_native_cli_directories() -> None:
+    """The template ships no `.agents/`, `.codex/`, `.gemini/` (or the legacy
+    `.agent/`): each external CLI is a plug-in under `.claude/skills/`, and the
+    native folders are project-owned. Downstream projects may keep their own
+    files there, which is why scripts/check.sh does not police them and this
+    template-only invariant lives in pytest."""
+    for native_dir in (".agents", ".codex", ".gemini", ".agent"):
+        path = REPO_ROOT / native_dir
+        assert not path.exists(), f"template must not ship {native_dir}/"
+        assert not path.is_symlink(), f"template must not ship {native_dir}"
 
     claude_entries = {path.name for path in (REPO_ROOT / ".claude").iterdir()}
     assert claude_entries <= {
@@ -205,19 +218,20 @@ def test_subagent_schema_directories_hold_no_runtime_content() -> None:
         "checkpoints",
     }
     # Nothing in the runtime layout is reached through a link.
-    for directory in (".claude", ".agents", ".codex"):
-        assert not any(path.is_symlink() for path in (REPO_ROOT / directory).iterdir())
+    assert not any(path.is_symlink() for path in (REPO_ROOT / ".claude").iterdir())
 
 
 def test_native_settings_reference_canonical_claude_paths_directly() -> None:
     claude_settings = read_repo_file(".claude/settings.json")
-    codex_config = read_repo_file(".codex/config.toml")
 
     assert ".claude/hooks/" in claude_settings
     assert ".agents/hooks/" not in claude_settings
-    assert ".claude/skills/context-loader" in codex_config
-    assert ".claude/skills/design-tracker" in codex_config
-    assert ".codex/skills/" not in codex_config
+    # No model version is pinned: the wrappers resolve the newest model of the
+    # plug-in profile's family on every call.
+    assert "CODEX_MODEL" not in json.loads(claude_settings).get("env", {})
+    assert "DEFAULT_MODEL" not in read_repo_file(
+        ".claude/skills/_shared/codex_consult.py"
+    )
 
 
 def test_shared_runtime_docs_use_canonical_claude_paths() -> None:
@@ -234,9 +248,7 @@ def test_shared_runtime_docs_use_canonical_claude_paths() -> None:
     reviews_dir = REPO_ROOT / ".claude" / "docs" / "reviews"
     logs_dir = REPO_ROOT / ".claude" / "logs"
     checker = REPO_ROOT / "scripts" / "check.sh"
-    for path in list((REPO_ROOT / ".agents").rglob("*")) + list(
-        (REPO_ROOT / ".claude").rglob("*")
-    ):
+    for path in (REPO_ROOT / ".claude").rglob("*"):
         if not path.is_file() or path.suffix not in {".md", ".py", ".sh"}:
             continue
         # The consistency checker has to name the legacy paths it rejects, and
@@ -287,15 +299,19 @@ def test_state_tools_write_canonical_claude_state_file() -> None:
             assert ' / "CLAUDE.md"' not in content
 
 
-def test_runtime_adapters_defer_to_the_root_contract() -> None:
-    """Each adapter adds only what is specific to its runtime and points back at
-    the root contract; neither restates it, which is how they used to drift."""
-    for adapter_path in (".agents/AGENTS.md", ".codex/AGENTS.md"):
+def test_cli_plugin_skills_defer_to_the_root_contract() -> None:
+    """Each CLI plug-in's SKILL.md adds only what is specific to its CLI and
+    points back at the root contract; none restates it, which is how the old
+    runtime adapters used to drift."""
+    for adapter_path in (
+        ".claude/skills/codex-system/SKILL.md",
+        ".claude/skills/antigravity-system/SKILL.md",
+    ):
         adapter = read_repo_file(adapter_path)
         assert "AGENTS.md" in adapter
         assert ".claude/rules/tiers.md" in adapter
         assert ".claude/rules/orchestration.md" not in adapter
-        # The contract lives in one place: an adapter that grew its own copy of
+        # The contract lives in one place: a plug-in that grew its own copy of
         # a root section is the drift this check exists to catch.
         for section in ("## Required Response Structure", "## Handoff Rules"):
             assert section not in adapter
@@ -346,3 +362,69 @@ def test_consistency_checker_validates_contract_and_bootstraps() -> None:
     assert "check_root_contract" in content
     assert "check_bootstrap_references" in content
     assert "check_native_boundaries" in content
+    # Version-free policy and plug-in profiles are enforced by the shipped checker.
+    assert "check_no_model_version_literals" in content
+    assert "check_cli_plugins" in content
+    assert "--check-profiles" in content
+    assert "check_model_coherence" not in content
+
+
+MODEL_VERSION_LITERAL = re.compile(r"(^|[^A-Za-z0-9_])(gpt|gemini)-[0-9]")
+VERSION_LITERAL_SUFFIXES = {".md", ".py", ".sh", ".json", ".toml"}
+# Generated or evidence-only trees may quote any model id (sample catalogs,
+# audit notes, run logs); the shipped policy itself may not.
+VERSION_LITERAL_EXCLUDED_DIRS = (
+    ".claude/docs/reviews/",
+    ".claude/logs/",
+    ".claude/checkpoints/",
+    ".claude/worktrees/",
+)
+
+
+def test_shipped_files_carry_no_model_version_literals() -> None:
+    """Version-free policy: the shipped files never name a model version. The
+    wrappers resolve the newest model of the profile's family on every call, so
+    a literal here is a pin that goes stale. scripts/check.sh enforces the
+    template-owned subset downstream; this also covers README and settings."""
+    candidates = [
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "README.md",
+        REPO_ROOT / ".claude" / "settings.json",
+        *(REPO_ROOT / ".claude").rglob("*"),
+    ]
+    hits: list[str] = []
+    for path in candidates:
+        if not path.is_file() or path.suffix not in VERSION_LITERAL_SUFFIXES:
+            continue
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        if relative.startswith(VERSION_LITERAL_EXCLUDED_DIRS):
+            continue
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if MODEL_VERSION_LITERAL.search(line):
+                hits.append(f"{relative}:{number}: {line.strip()}")
+
+    assert hits == []
+
+
+def test_cli_plugin_profiles_declare_the_directed_policy() -> None:
+    codex = json.loads(read_repo_file(".claude/skills/codex-system/cli.json"))
+    assert codex["cli"] == "codex"
+    assert codex["wrapper"] == "codex_consult.py"
+    assert codex["model_policy"]["family"] == "sol"
+    assert codex["model_policy"]["top_family"] == "astra"
+    assert codex["model_policy"]["effort"] == "xhigh"
+    assert codex["model_policy"]["effort_in_id"] is False
+
+    antigravity = json.loads(
+        read_repo_file(".claude/skills/antigravity-system/cli.json")
+    )
+    assert antigravity["cli"] == "antigravity"
+    assert antigravity["wrapper"] == "cli_consult.py"
+    assert antigravity["model_policy"]["family"] == "neon"
+    assert antigravity["model_policy"]["top_family"] == "carbon"
+    assert antigravity["model_policy"]["effort"] == "high"
+    assert antigravity["model_policy"]["effort_in_id"] is True
+    assert antigravity["headless"]["read_only_args"] == ["--mode", "plan"]
+    assert antigravity["headless"]["write_args"] == []

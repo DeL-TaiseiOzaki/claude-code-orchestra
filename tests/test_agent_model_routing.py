@@ -11,8 +11,7 @@ AGENTS_DIR = REPO_ROOT / ".claude/agents"
 ROUTING_FILES = (
     REPO_ROOT / "AGENTS.md",
     REPO_ROOT / "README.md",
-    *sorted((REPO_ROOT / ".agents").rglob("*.md")),
-    *sorted((REPO_ROOT / ".codex").glob("*.md")),
+    *sorted((REPO_ROOT / ".claude/skills").glob("*-system/SKILL.md")),
     *sorted((REPO_ROOT / ".claude/rules").glob("*.md")),
     *sorted((REPO_ROOT / ".claude/hooks").glob("*.py")),
 )
@@ -59,6 +58,11 @@ def test_unspecified_subagents_default_to_sonnet() -> None:
 
 
 def test_routing_docs_do_not_reference_removed_general_purpose_agent() -> None:
+    # The plug-in skills replaced the .agents/.codex adapters in this scan; make
+    # sure the glob cannot silently become empty.
+    for plugin in ("codex-system", "antigravity-system"):
+        assert REPO_ROOT / ".claude/skills" / plugin / "SKILL.md" in ROUTING_FILES
+
     stale_references = []
     for path in ROUTING_FILES:
         for line_number, line in enumerate(

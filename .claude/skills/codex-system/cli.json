@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "cli": "codex",
+  "display_name": "Codex CLI",
+  "executable": "codex",
+  "wrapper": "codex_consult.py",
+  "install_hint": "install with `npm install -g @openai/codex@latest`",
+  "model_policy": {
+    "family": "sol",
+    "top_family": "astra",
+    "effort": "xhigh",
+    "effort_in_id": false,
+    "catalog_kind": "codex-json",
+    "catalog_commands": [
+      {"source": "live", "argv": ["codex", "debug", "models"], "timeout_sec": 15},
+      {"source": "bundled", "argv": ["codex", "debug", "models", "--bundled"], "timeout_sec": 10}
+    ],
+    "cache_ttl_sec": 43200,
+    "degraded_cache_ttl_sec": 600
+  },
+  "codex": {
+    "default_sandbox": "danger-full-access",
+    "effort_config_key": "model_reasoning_effort",
+    "config_defaults": {
+      "model_reasoning_summary": "detailed",
+      "web_search": "live"
+    }
+  }
+}

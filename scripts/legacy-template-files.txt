@@ -1,0 +1,391 @@
+# Files and symlinks that earlier template versions shipped under .agent/,
+# .agents/, .codex/ and .gemini/. The template no longer manages those
+# directories. scripts/update.sh reads this list from the fetched template and
+# removes a listed path only when it is byte-identical to a shipped version
+# (file: git blob sha1 of the content, hashed with --no-filters) or is the exact
+# shipped symlink (link: target string). Anything else is kept and reported.
+# This file is read by the updater only; it is not copied into projects.
+#
+# Format: UTF-8, '#' comments and blank lines ignored, otherwise three
+# TAB-separated fields per line:
+#   file<TAB><path><TAB><40-hex git blob sha1>
+#   link<TAB><path><TAB><symlink target>
+#
+# Generated from the full template history (run in a template checkout):
+#
+#   for c in $(git rev-list origin/main); do
+#       git ls-tree -r "$c" -- .agent .agents .codex .gemini
+#   done | LC_ALL=C sort -u | while IFS=$'\t' read -r meta path; do
+#       read -r mode _ sha <<< "${meta}"
+#       case "${path}" in
+#           .agents/docs/*|.agents/logs/*|.agents/checkpoints/*|.agent/docs/*|.agents/STATE.md) continue ;;
+#       esac
+#       case "${mode}" in
+#           100644|100755)
+#               printf 'file\t%s\t%s\n' "${path}" "${sha}"
+#               if [[ "${path}" == ".codex/config.toml" ]]; then
+#                   printf 'file\t%s\t%s\n' ".codex/config.orchestra.toml" "${sha}"
+#               fi
+#               ;;
+#           120000) printf 'link\t%s\t%s\n' "${path}" "$(git cat-file -p "${sha}")" ;;
+#           *) echo "unexpected mode ${mode} for ${path}" >&2; exit 1 ;;
+#       esac
+#   done | LC_ALL=C sort -u
+#
+# Excluded: project data that scripts/update.sh migrates into .claude/
+# (.agents/{docs,logs,checkpoints}/, .agents/STATE.md, .agent/docs/).
+# Added: every .codex/config.toml blob again as .codex/config.orchestra.toml,
+# the merge candidate that install.sh used to write beside it.
+# To extend: when a release stops shipping a path outside .claude/, add its
+# historical blobs here with the same recipe (adjust the pathspec), re-sort,
+# and keep tests/test_update_legacy_cleanup.py green.
+
+file	.agent/commands/init.md	0d516b1244cd48549eb0cafc81712d24a15135f4
+file	.agent/commands/init.md	2a675e4ffa74652d3e14c27896c5cba2e3555a58
+file	.agent/commands/init.md	6cdeddb3736b683a8cc07e811935ce6c1211057c
+file	.agent/commands/init.md	9a9dc5d3e277737a54078d697eea6dee9693851e
+file	.agent/commands/init.md	ab5499db6c1bb3d9d6f9047ae68272c14bd73fa5
+file	.agent/commands/init.md	bf846b965e50b019ec265323f105741a7c4c2766
+file	.agent/commands/init.md	c02a927ede7ee5763dc8753ac7026890fb98b8b1
+file	.agent/commands/init.md	fbc1895ba85fd07a4b9cd5ad44530d22a78248ba
+file	.agent/commands/plan.md	4531dba5acf3c440542e359d1ceed571e4c38219
+file	.agent/commands/plan.md	af7270eb437307916e6f38708e851093f3f5d24e
+file	.agent/commands/research-lib.md	18984567fee9e7ce23bcbdfe8c10818e138ede2c
+file	.agent/commands/research-lib.md	28941e6cc0425a3b5c27136cccb43ef0fd66f860
+file	.agent/commands/research-lib.md	715a40d8816a9c8424fe4747c7376d68c9273118
+file	.agent/commands/research-lib.md	cba17c9c73600ae451c564fa39c2af4b6df4190d
+file	.agent/commands/simplify.md	1b74f16cbdc17815e0506f9393b437cb6ff2d0cf
+file	.agent/commands/simplify.md	b5f730692a732603fa70058374c8627615062608
+file	.agent/commands/simplify.md	f2fbe352dbba5e80d7b57edf23eb3b929a9587c8
+file	.agent/commands/tdd.md	5cd4e4dabeef07042f8bb6b0696b277e42d01a63
+file	.agent/commands/tdd.md	b6040e3e98c379db9fae121aed92f442031f5dd4
+file	.agent/commands/update-design.md	09a6ed887b80d332a8d02f1f086a90fc7b0ce6ce
+file	.agent/commands/update-design.md	4a39d6d1787d3eed92f7b8b6d07a70d1580ba804
+file	.agent/commands/update-design.md	4a7ed010e3ad968bb07da8dc79c6ba87e1eaa0ab
+file	.agent/commands/update-lib-docs.md	10999016c765677e7d0500659409e594fb468c54
+file	.agent/commands/update-lib-docs.md	395fa2cf7b7a61c9c372d707d4eadb3efc1d00fa
+file	.agent/commands/update-lib-docs.md	fa700e7f9c9cec8515b01c3c6f04c06b73e9a59e
+file	.agent/skills/codex-auto/SKILL.md	22222bd45667867ab4276979e2aac87185cd550f
+file	.agent/skills/codex-system/SKILL.md	05460e7c14555d20b8b73b3a679c45bf15592dd3
+file	.agent/skills/codex-system/SKILL.md	248c5a3376d640378e60dffeb280380da6ad3a97
+file	.agent/skills/codex-system/SKILL.md	3c348d34c690323d158130c76ba64b950a4f32d7
+file	.agent/skills/codex-system/SKILL.md	48347b4645d986b3b40724298f25d4c6b52080f3
+file	.agent/skills/codex-system/SKILL.md	9ebf36b7869c2f13d5dcf1ce50786e6a52391a2d
+file	.agent/skills/codex-system/SKILL.md	a43e1d79c003d36abd2d280875293c7b4d1c66df
+file	.agent/skills/codex-system/SKILL.md	cad62b3f14bb3731a015971606f347ee24a1260c
+file	.agent/skills/codex-system/SKILL.md	e6270b23b900a83783d3927a8b94937bd3c5ab19
+file	.agent/skills/codex-system/SKILL.md	eb74e2aa9f373e51e8f4c6e52fbb54d47ce4b5a7
+file	.agent/skills/codex-system/SKILL.md	efbcdd31644cc20f64c7688d865c5fa4572783ab
+file	.agent/skills/codex-system/references/agent-prompts.md	d12c21f8831fe9d6d1d56ad51afbaaddf4d0f2d8
+file	.agent/skills/codex-system/references/delegation-patterns.md	da2add68183a5e81421cd8ac5eed8f4fa1c8fa74
+file	.agent/skills/codex-system/references/troubleshooting.md	6113a2b7cbc124f0aafec932b076fc16c094042b
+file	.agent/skills/design-tracker/SKILL.md	151e6824f67ccc09173e030f231b7ca887712380
+file	.agent/skills/design-tracker/SKILL.md	4e17385cab1c0710b299fa3fe016b4a4149c7676
+file	.agent/skills/design-tracker/SKILL.md	c3af88137ad32ca9c782e8c94a5890b9b4a1f344
+file	.agent/skills/mcp-builder/SKILL.md	7fd66de796ad5b42836a5692b3d26fb01ef63d11
+file	.agent/skills/mcp-builder/SKILL.md	c109dc865908f54c5049b4617a30e92bf8938236
+file	.agent/skills/mcp-builder/reference/evaluation.md	87e9bb78840fac113d93b4a27ab5b229a18cf226
+file	.agent/skills/mcp-builder/reference/mcp_best_practices.md	b9d343cc3ae89b1fc139dae96bdb2b7e29ba3648
+file	.agent/skills/mcp-builder/reference/node_mcp_server.md	f6e5df982adc0848bf261c47ab8d65a1e0469391
+file	.agent/skills/mcp-builder/reference/python_mcp_server.md	cf7ec996d2e6e3655bc75ff6902738d03a37334e
+file	.agent/skills/mcp-builder/references/evaluation.md	87e9bb78840fac113d93b4a27ab5b229a18cf226
+file	.agent/skills/mcp-builder/references/mcp_best_practices.md	b9d343cc3ae89b1fc139dae96bdb2b7e29ba3648
+file	.agent/skills/mcp-builder/references/node_mcp_server.md	f6e5df982adc0848bf261c47ab8d65a1e0469391
+file	.agent/skills/mcp-builder/references/python_mcp_server.md	cf7ec996d2e6e3655bc75ff6902738d03a37334e
+file	.agent/skills/mcp-builder/scripts/connections.py	ffcd0da3fbe1539320d022017ae83b61a9587a5c
+file	.agent/skills/mcp-builder/scripts/evaluation.py	41778569c45a458e0eea839b8917692ad65be2d5
+file	.agent/skills/mcp-builder/scripts/example_evaluation.xml	41e4459b5af861e61f1ca87d2f8f5ab5543dc054
+file	.agent/skills/mcp-builder/scripts/requirements.txt	e73e5d1e356edafadb9dc9243e6f300f2c5529b3
+file	.agent/skills/skill-creator/SKILL.md	efced6c4189359405277ffe1d81d8b3f8cff1b8f
+file	.agent/skills/skill-creator/references/output-patterns.md	073ddda5f03989b1731ad29b9df7248279e9eef0
+file	.agent/skills/skill-creator/references/workflows.md	a350c3cc81367fda7acfea9084aaa13a5d83c054
+file	.agent/skills/skill-creator/scripts/init_skill.py	329ad4e5a71546b2c455f8e08c98b32ecdd3c1e3
+file	.agent/skills/skill-creator/scripts/package_skill.py	5cd36cb16e1314f2ab87d50aaedbc9f26925dac1
+file	.agent/skills/skill-creator/scripts/quick_validate.py	d9fbeb75ee10bd8f89c0ee9b6716867125820c7e
+file	.agents/AGENTS.md	c8e14f0d9ff8268c182103626de63f55c0696484
+file	.agents/AGENTS.md	f6a05b098316a224ad157ef072500cfc97e298c2
+file	.agents/INDEX.md	3a2e9a72edf3741c9bb0485bcc72d1c566296611
+file	.agents/INDEX.md	8e5568cf1c3f1196cac41a901b4eb4ef981e8ea3
+file	.agents/INDEX.md	977a1f5067e2a0ee32b174cde4080759f79ae62a
+file	.agents/INDEX.md	fcc253863b8ae7a516b9d0080efbae83e1087bc4
+file	.agents/agents/codex-debugger.md	9cba3306fdf779bcdfa6a8663e3614315b7c3a8f
+file	.agents/agents/codex-debugger.md	bd5589732bfc2bdf6411e2a6014762805e87a18a
+file	.agents/agents/codex-debugger.md	be39b0297cb8977a78aac21fbc69ed187fa2d310
+file	.agents/agents/fable-advisor.md	7896a8ad41adf5d2d81703e8fa7508a6b750b1db
+file	.agents/agents/fable-advisor.md	c2302bca9cf4990a7140152bd77b68377c732586
+file	.agents/agents/general-purpose-opus.md	5ae757a944038e2d8556f7a54a2ceb18e41f3736
+file	.agents/agents/general-purpose-opus.md	92f035e3e13a938ebb7eb7ffa8c68bd1e51ee2ad
+file	.agents/agents/general-purpose-opus.md	eecf712038e56617803ca1ba8367da0fbd35bfd1
+file	.agents/agents/general-purpose-sonnet.md	e5eef3245204add1e8db05cd6a1bba3c7f1d8f87
+file	.agents/change_main.md	cf70fb650a572bd9ab7406eb33541e3df492b86a
+file	.agents/check.sh	04062a474d1c6f4fd6a00bd2b91e9174a1f3059f
+file	.agents/check.sh	4cc0c9bf4cf2a0e72cca81279cae221e687c7488
+file	.agents/check.sh	c440bb87d39db540c84a00738fade91120b4a750
+file	.agents/check.sh	ce7abb897a1563c576ca39d34989cb095c082eec
+file	.agents/check.sh	eb4caf538e39cb62d1e79550f2d3e0a856416379
+file	.agents/hooks/agent-router.py	90b7000cbfc2379794be6a7c7914ee4eb70ade86
+file	.agents/hooks/agent-router.py	b390dcab137574e8f371e05dc1e2f12e860efbb6
+file	.agents/hooks/agent-router.py	bf014eac3ce90d5fff51fbee549d57498236919d
+file	.agents/hooks/agent-router.py	bf5a7fa1af4bff1ca3935cf8b4feda3324199165
+file	.agents/hooks/check-codex-after-plan.py	6270c8741fd9c49bcda30582f459f2434136ebd0
+file	.agents/hooks/check-codex-before-write.py	450f6a4927fc1fb2131c6174139025c6ede346d7
+file	.agents/hooks/check-codex-before-write.py	5392c6831b80494e16e8e03fe86c95d88cad5d53
+file	.agents/hooks/check-codex-before-write.py	64dd9e9ee00f09b51b355bc34be41004fbdb0f6a
+file	.agents/hooks/check-codex-before-write.py	e158d3f98f37034b64e94708f96f5c2468e2b6fe
+file	.agents/hooks/error-to-codex.py	271966844446db31ced385294ac82d5f76c8d6e9
+file	.agents/hooks/error-to-codex.py	339ba2580e402d9e42f797185aea796d944c59f2
+file	.agents/hooks/error-to-codex.py	b59a45d281397fdfa168d617e6b3993c4eaaacae
+file	.agents/hooks/lint-on-save.py	b1d492537aa20b3479acd863511e9be2ac44cda9
+file	.agents/hooks/log-cli-tools.py	0de86131612e5b7585f4ddfd82be278b9882876d
+file	.agents/hooks/log-cli-tools.py	65f56ebd86d818544ce24c647c6297cbc973d315
+file	.agents/hooks/log-cli-tools.py	da16c2041ba7e78d224b402a7958920e90aecba5
+file	.agents/hooks/post-bash-check.py	9459cd64241a616a6f17790ee03ed502fd341211
+file	.agents/hooks/post-implementation-review.py	5bbc0bbef2a665e643e03af81c4326a0a4c04855
+file	.agents/hooks/post-implementation-review.py	8386777fe682a0667a3b2e42cf59c2988f8c3ae0
+file	.agents/hooks/post-implementation-review.py	c583c717c0fd5749045197fd7eef0726b8513a76
+file	.agents/hooks/post-test-analysis.py	509f46ba8e631f5c3846d61658ab940bfcb57965
+file	.agents/hooks/post-test-analysis.py	807e7b5f6b382b8502ec68af5bf70ec0d286e44b
+file	.agents/hooks/post-test-analysis.py	ad3885ca69cc64e44e318436fc44257fb4dcc6cb
+file	.agents/rules/agent-state.md	9e43556b16120fdd1287866058345ebc0cc4fcd6
+file	.agents/rules/agent-state.md	f1e665181674d8287a1a717e74d35cd7d6a9e104
+file	.agents/rules/cli-execution.md	142938b5403909256ebbc603764ffa3e108e6e14
+file	.agents/rules/cli-execution.md	3252ffb063e544bb2861c76203c864f93f206c3d
+file	.agents/rules/cli-execution.md	937b47517f708ab6805313395e87b846419db516
+file	.agents/rules/cli-execution.md	a4e5cdaf103ed0900cc884a37ad16dbbdfb5b43a
+file	.agents/rules/cli-execution.md	d6488e94d7d7dd259c4fdff2ec2882608f556606
+file	.agents/rules/cli-execution.md	def96acd35a848b23f35012467a36ac9dbd28383
+file	.agents/rules/codex-delegation.md	5af2d4f69b92a1b14457c571a04cc6a0bfb20b51
+file	.agents/rules/codex-delegation.md	777c40848744e44be789987e5671db92d1155fcc
+file	.agents/rules/codex-delegation.md	7f59347813beaea95cd98988575fd1a19a709296
+file	.agents/rules/codex-delegation.md	a0e0a94081ccf1850408d1eecb1588c0f920bc54
+file	.agents/rules/coding-principles.md	40266fd9f84806851ebb74e0a17bf2cce78df68d
+file	.agents/rules/delegation.md	8cb2bfe166d99a7554632ca02dee7f56d7cb2274
+file	.agents/rules/dev-environment.md	38e3afdf55fe895d75e9a2f69fe5027dd95a9456
+file	.agents/rules/language.md	be1eeff124f6842bcfdb79d0fb44b9f790584297
+file	.agents/rules/security.md	54b5265628377485ece36d45ebc04f30fff29907
+file	.agents/rules/testing.md	40c2f4e20a6920beb567e3f2f70e1e52ab1afb6b
+file	.agents/rules/tiers.md	30f46dc9b6ae99b2f5965120c38e6c606ab57c58
+file	.agents/rules/tiers.md	5e94bc0cfbb41a1784f20b1a0edd6a0672947620
+file	.agents/rules/tiers.md	c16ffbb94132245a6bd7afa4a89055a67568018b
+file	.agents/skills/_shared/README.md	0ad2c6bad5d39a120246a7f4ded518d0b8a57d8a
+file	.agents/skills/_shared/README.md	16ee129335edc9bb607f02829dea86028d32bdaa
+file	.agents/skills/_shared/README.md	27aa340b4eb6add96f1dbbf121f086ce2cb6c00a
+file	.agents/skills/_shared/README.md	3b1feb597a744f6599d7742ad3430ca252c76f5a
+file	.agents/skills/_shared/README.md	5af6c1ee264f6fd79c09bb3f4aff5226cfa12cf7
+file	.agents/skills/_shared/README.md	cc2b3247f47805f5ad47f21985005f61bd396778
+file	.agents/skills/_shared/append_state_block.py	03c9f14c6136f590ce786aa70fca63848037eadf
+file	.agents/skills/_shared/append_state_block.py	65ef59a8288d0a31db56ab066867da3ccb31743c
+file	.agents/skills/_shared/append_state_block.py	f3b604f1490a0a7cacefb5e8fe5e616a0ff03b62
+file	.agents/skills/_shared/cli_consult.py	465865b37d0a606fba3bc038b171c8dace005d51
+file	.agents/skills/_shared/cli_consult.py	6f44991f66b2dd3d291170f5ffafb92b3d86b93a
+file	.agents/skills/_shared/cli_consult.py	743453455ba3e1da8b749c38a10a4cf67b241f2e
+file	.agents/skills/_shared/cli_consult.py	cf8695bdc4ad3191cd7d9c422483a6fbdfa624a9
+file	.agents/skills/_shared/codex_consult.py	9c4c234dc2f12285f2f4cdb22c3c7f97295093d2
+file	.agents/skills/_shared/codex_consult.py	cdade553888ef0f7b919386d864b613033221143
+file	.agents/skills/_shared/codex_consult.py	d9c72c8eab85409916ebbb86aea10e2c6d85cdcc
+file	.agents/skills/_shared/edit_provenance.py	877dc0f7ec3621bd1115145e439b23276a1b4552
+file	.agents/skills/_shared/gather_diff.py	808f98e62077781140e33243845e3b255dbef6a4
+file	.agents/skills/_shared/run_tests.py	d06d467d92d1b365387fd8bf2031dec6c9d702de
+file	.agents/skills/_shared/update_design.py	42bb10a40c4beb30386ae1bcb4c6883832f35dff
+file	.agents/skills/_shared/update_design.py	6c0dbd4424f5399806d6ca3ccb618e4320c61319
+file	.agents/skills/_shared/update_design.py	a94125a539bd87097197258f3be98e710005c126
+file	.agents/skills/_shared/validate_doc.py	44af2700bf390cfbc18360b9ef92a6b60e5d1f7a
+file	.agents/skills/_shared/validate_doc.py	8a261bcc161a2285d84bb3b64e289894c68391a1
+file	.agents/skills/_shared/validate_doc.py	cf24a815dded93abaf6112ac30153c1599fd4ec2
+file	.agents/skills/_shared/validate_work_log.py	f1f24968e6636b1297897a6879492931ffd5425f
+file	.agents/skills/_shared/verify.sh	a5740466cd9b8ef7859c8653bfae88ae081bb857
+file	.agents/skills/_shared/verify.sh	beb895e5b72683d5e4ec713c36c0041e113ffba8
+file	.agents/skills/_shared/verify_delegation.py	884531c6673d7379bb1be2b87255211fa5352fcb
+file	.agents/skills/_shared/verify_delegation.py	8e33a0d5e5fd03f985336a882c50712efdbba458
+file	.agents/skills/_shared/work-log-format.md	33aa7f1dedeed9537dc3f6915ad7620ca261dbe4
+file	.agents/skills/_shared/workspace.py	81c03aa9a02d9a7ee802deb176d7c41fd922f93f
+file	.agents/skills/_shared/workspace.py	a0261ef155171d534958e9d61778c8bb21e76447
+file	.agents/skills/_shared/workspace.py	a7d4ee3c35bdfd725e4369823305d9aa31b5b018
+file	.agents/skills/_shared/workspace.py	f998e7ed1c11d7cd126f3d028b1feb5f5795caa0
+file	.agents/skills/catchup/SKILL.md	7978db8c916cb6baa9d16f36e099b344bf4275ad
+file	.agents/skills/catchup/SKILL.md	ad694fbc1375afa82e30e8be124a9f2693fb0022
+file	.agents/skills/catchup/SKILL.md	d90fc1bf9a79956fd61539d29675665709ee4ece
+file	.agents/skills/catchup/collect_repo_state.py	449318286cc13a8375849106c9b4ee29b134d4d7
+file	.agents/skills/catchup/collect_repo_state.py	6dc12640c211d461f763303c0ebcd1e4c7897121
+file	.agents/skills/catchup/collect_repo_state.py	8ea5dcf3521b5ab4ed7da284aa6e4a93572f89e7
+file	.agents/skills/catchup/collect_repo_state.py	941a650c15c983b60ffd85d15f4fa560f1078d44
+file	.agents/skills/catchup/references/guide-template.md	b74de2552eb48318053381fbd52e3bb60a5f32d6
+file	.agents/skills/catchup/references/guide-template.md	ca67c7fdd58561fbb919b61fe4cdf339c30ff2d1
+file	.agents/skills/catchup/write_guide.py	90220a249d2f8c8572a6fea4c594275a97344023
+file	.agents/skills/checkpointing/SKILL.md	86f65ddcd06bbdc07b4815f86199559aabfc840f
+file	.agents/skills/checkpointing/SKILL.md	92346f52fc88d6cf910a70df4d0c3bbbc2d8e3ee
+file	.agents/skills/checkpointing/SKILL.md	cc3967c42a048b7d1dc5025483063895b7b07ec3
+file	.agents/skills/checkpointing/checkpoint.py	2d75deae482d36ccc722bac77ca94980c8f1d63c
+file	.agents/skills/checkpointing/checkpoint.py	807cd2eefe0b9f85e457bfe20911621f5e2024df
+file	.agents/skills/checkpointing/checkpoint.py	9d4c34aba7f8154719a101a4a9605908d91ffc80
+file	.agents/skills/checkpointing/checkpoint.py	cf2d7d39ecb35cbcb0c13990e0b8fff0eaed1531
+file	.agents/skills/checkpointing/checkpoint.py	cf673362d222e99b1c65b97b99cffd46b827d54c
+file	.agents/skills/checkpointing/references/formats.md	2af6bdb2350b886a996fd7c6e951f1a476e148ac
+file	.agents/skills/checkpointing/references/formats.md	30837b959c1992248645090c1c21c29b4bbe8a8e
+file	.agents/skills/checkpointing/references/formats.md	e7e021ae6359d34fbd5eda58dbaa174825b8e982
+file	.agents/skills/checkpointing/refresh_guard.py	a538ac21978165ffcaca03505850621009590c03
+file	.agents/skills/checkpointing/refresh_guard.py	afd8c3704a64fc3b2b412314420150490788596e
+file	.agents/skills/checkpointing/refresh_guard.py	ffb28bfdb289176196c746d77c1a8cbe930d366d
+file	.agents/skills/codex-system/SKILL.md	159cd752ba32c0cfbac97ef02bb9db1c8176a07c
+file	.agents/skills/codex-system/SKILL.md	6e19e8f0314a666bdd7dd866f6ecb7c36336bebb
+file	.agents/skills/codex-system/SKILL.md	c4449997f4b9f9a3d9a7b3a8b5ba9746840b0032
+file	.agents/skills/codex-system/SKILL.md	d6daf20cc614114d97eaef2e2229f924b3263c73
+file	.agents/skills/codex-system/SKILL.md	db909b2c8ff0e204f11586538aac5fa402639399
+file	.agents/skills/codex-system/references/agent-prompts.md	cda5fb40ef8791f9cbf6efeec9bacc8a5aa4d5c6
+file	.agents/skills/codex-system/references/agent-prompts.md	e6285aba95936efc1384d0550579af6ebe0ee9c8
+file	.agents/skills/codex-system/references/code-review-task.md	ace02f7318abf063f6858c6061a41492b0aecc23
+file	.agents/skills/codex-system/references/code-review-task.md	df9254a20164671b197488bf71ceae1c62094bc6
+file	.agents/skills/codex-system/references/delegation-patterns.md	14bddbd7125cfbb00fef610f2389b62c7be0cf92
+file	.agents/skills/codex-system/references/delegation-patterns.md	23ad0b4a146c62ab03bf4403e5ad71dc527d2ca6
+file	.agents/skills/codex-system/references/refactoring-task.md	40b9dc14cf1efd1dcf9b22d3326e97a80b015017
+file	.agents/skills/codex-system/references/refactoring-task.md	8e9534db19eb0a380772bdfb5d14746ccb133385
+file	.agents/skills/codex-system/references/refactoring-task.md	fe9be092f71ad641329b5ae160fe6e923c62ae16
+file	.agents/skills/codex-system/references/troubleshooting.md	9c30f9b4f98a5c075bfb3769eae9618357b5e3f4
+file	.agents/skills/codex-system/references/troubleshooting.md	f90288c2e815d7b609d0b7de0126d9b5d139934d
+file	.agents/skills/context-loader/SKILL.md	284825ea283305163745d7a2b5c7d85cfa037b66
+file	.agents/skills/context-loader/SKILL.md	3eb72bc0cf82bccd024af78af2a36a90b460ee51
+file	.agents/skills/context-loader/SKILL.md	87adc77ecf2ed881d5ea5660d21ca74e1990b700
+file	.agents/skills/context-loader/SKILL.md	b7e64515610741aee2115a9454a21d5a3008142c
+file	.agents/skills/context-loader/load_context.py	4ff73b8ab9cc8b4edec84ac67a8aaab8100e0a88
+file	.agents/skills/context-loader/load_context.py	5ceb81afedbe4d56db8879f3503fd24676705566
+file	.agents/skills/context-loader/load_context.py	a27e283324c448694adaff5fa37e3010d2387daf
+file	.agents/skills/design-tracker/SKILL.md	64d3db64b3c96f0b9cf7337df61a8d456d53a2e4
+file	.agents/skills/design-tracker/SKILL.md	7a10b8022638a3e18b9db3982910fb0b13dd2e31
+file	.agents/skills/design-tracker/SKILL.md	f396f63c91099a1704dea99dfc230a7e15d9ab9a
+file	.agents/skills/feature/SKILL.md	9cc1365b980c807268036e49207277ee854feaf8
+file	.agents/skills/feature/SKILL.md	be92c9e701241bc572ab6548bc0361f5762fb185
+file	.agents/skills/feature/SKILL.md	cd1f8ae0f67860e20a5d5afc96e988985b9af5a0
+file	.agents/skills/feature/SKILL.md	deaa195b0872b54e9ed1c65a54981096ef36e790
+file	.agents/skills/feature/references/brief-templates.md	f5ec6c20315e3173507937df0cf7b487cfa62f03
+file	.agents/skills/feature/references/task-patterns.md	98e8dc9ddeb75388fc6a63f7f79fb4c2576bcf4e
+file	.agents/skills/init/SKILL.md	ba8c86bcb1dc4d03aeb7bb3cc88da4f0ab413ef2
+file	.agents/skills/init/SKILL.md	e20b05eeff0106a31f33612a41d87cdaf03c4869
+file	.agents/skills/init/SKILL.md	ff8e234d2305ab6aa6608daead60af7c7a145b68
+file	.agents/skills/init/detect_stack.py	1378fd56de3cee1005331fc4509d454c325480de
+file	.agents/skills/init/detect_stack.py	4c0903de55888e2d33a8fb0ca91498e63984d63f
+file	.agents/skills/init/detect_stack.py	e259b81c1712ba198f7f7b28ebecd7237c6277fc
+file	.agents/skills/plan/SKILL.md	1017667a2b4e37e896ea26c1ec299b3cc4554581
+file	.agents/skills/plan/SKILL.md	cc31aa71524c43a0a0fb808d08f67999994d4c56
+file	.agents/skills/research-lib/SKILL.md	4d33b1a69fd5974dc4ec0555ab684eaa0878261f
+file	.agents/skills/research-lib/SKILL.md	b351de746191b08635d97a3511eb866922eb7eb6
+file	.agents/skills/research-lib/SKILL.md	ebe03a2903a96f996a66bd70d6e668cec6fc1af1
+file	.agents/skills/simplify/SKILL.md	35024b776cc09dfbc356374cb826fe9c8054d430
+file	.agents/skills/simplify/SKILL.md	6350ef4115f0ad2f666532f2abf1fd572fc29314
+file	.agents/skills/simplify/SKILL.md	93d5ea1f7aea53dec71d8353cb6878ed573ffb3d
+file	.agents/skills/simplify/SKILL.md	e254217e2f622c14726f1b3354b5cb76825485cb
+file	.agents/skills/simplify/simplify_gate.py	b1a362176cc5d99ee37a8213f6fceb2546469d8e
+file	.agents/skills/spike/SKILL.md	67f002355c310c469b1445cca5a5092e94500147
+file	.agents/skills/spike/SKILL.md	ce6e69088059dc602ca159178ddbb2daec39e017
+file	.agents/skills/spike/SKILL.md	f9a5c89628b21f65fee5e28981edc88eb7ace131
+file	.agents/skills/spike/references/brief-template.md	ded31a6ee2f776b29abad5c0bfaac54c929ddb47
+file	.agents/skills/spike/references/report-template.md	f590ff7a5a72fc3e127096dca09ff1bcaf8934cb
+file	.agents/skills/tdd/SKILL.md	156c8692deb18388e2c2f71f57641e144d448fc9
+file	.agents/skills/tdd/SKILL.md	bd391ad10d062e7581c409fc295a94f5b352b26e
+file	.agents/skills/tdd/SKILL.md	c11e0ee4cdafe0acff22b4155f45c9545700ebd6
+file	.agents/skills/team-execute/SKILL.md	4a7a39ebed2c77391d245b8aaf651256af23471c
+file	.agents/skills/team-execute/SKILL.md	4e96be864e7d1ec76715cc87bfe36ec06d53eb83
+file	.agents/skills/team-execute/SKILL.md	9c48d2953810a27a4b1a7bd2b74e297048569f22
+file	.agents/skills/team-execute/SKILL.md	bad2916b8feea662efc6a5bec00ac2840f23d662
+file	.agents/skills/team-execute/SKILL.md	e12b024168799635d7d98b7d4ddf003dca6bbe5d
+file	.agents/skills/team-execute/check_ownership.py	7d57f7ebd572ca4ab0d9400eea611d0164d53d6a
+file	.agents/skills/team-execute/gather_diff.sh	88a768ef6620658d31b225d45257de244c3b10b4
+file	.agents/skills/troubleshoot/SKILL.md	09788a50405b85787fce36b57fdd7cd1ea9ecb1b
+file	.agents/skills/troubleshoot/SKILL.md	284c78e20eb26e0e95de689544ee9fd01ef50a7f
+file	.agents/skills/troubleshoot/SKILL.md	ae0f32c2a0e027de1e7e8f6efd3df0b36f89c925
+file	.agents/skills/troubleshoot/SKILL.md	bb3807e768f24c09b77fd488d18b753ed6080953
+file	.agents/skills/troubleshoot/references/bug-report-template.md	a31676c21a17cc2cf08c57ef43f740ddb1c4ec1d
+file	.agents/skills/troubleshoot/references/debug-patterns.md	ee57712d76291b0ceacea60f80c145c6f0b5f4b2
+file	.agents/skills/troubleshoot/references/diagnosis-template.md	4d461b68269d280bbb9d9ff79f5bfc3cc578dc15
+file	.agents/skills/troubleshoot/repro.py	aedb27ea60c4d3b152d2bc0e127eaaa2865a6f18
+file	.agents/skills/troubleshoot/repro.sh	b9ec074e996f4d4eb41cd8201e07d2e14c3503d4
+file	.agents/skills/update-lib-docs/SKILL.md	24ffe921211f021b5c4f704cdd9b36dcaa854011
+file	.agents/skills/update-lib-docs/SKILL.md	6e499a6f2ce44c43f99b679a28598978f22ca9f0
+file	.agents/skills/update-lib-docs/SKILL.md	97b8380bb4a8a7a51831d467bb78d638289ae882
+file	.agents/skills/update-lib-docs/lib_inventory.py	a7a99bbbc216a3aec253fcbe351d26196c44e794
+file	.agents/skills/update-lib-docs/lib_inventory.py	f67158c547a4d68662c4c5919368e93263642444
+file	.agents/tiers.md	003c4501429937caab3407371ec65b3c85144e11
+file	.agents/tiers.md	fc7b12ea3a4411752d76b51d300749fb6d3c6f52
+file	.agents/workflows/antigravity/feature.md	65dcdd1757293b92dc04c694b93144ef24a9315c
+file	.agents/workflows/antigravity/feature.md	920b7b96360b280b72d10ca920eb5552baae6a5a
+file	.agents/workflows/antigravity/troubleshoot.md	81e172b63053ee9cd7023258bdb9f1fd58f25147
+file	.agents/workflows/antigravity/troubleshoot.md	ed3c44499b65c032fa7052639a88d3dce940f1b3
+file	.codex/AGENTS.md	0500251c81cff3af237d0ab4c2625c728b51d5b5
+file	.codex/AGENTS.md	0b933019be495133663ed7cf4cb97c2eabaa2233
+file	.codex/AGENTS.md	0ebb6900332cc3dffde98a55a483480e4e65da8e
+file	.codex/AGENTS.md	16eb1a8be3a0afad9b48106eacf3283ca12030eb
+file	.codex/AGENTS.md	1c392bd8668ecbe73fe4448e5085928e262d2d29
+file	.codex/AGENTS.md	2ddac0980ed6fa0bf1adba959d4656e9184eb4ed
+file	.codex/AGENTS.md	49df5a7577b89e4b5b268379217433fd42bb09ee
+file	.codex/AGENTS.md	698c2e8d5d976f96344e171300886c61347f000b
+file	.codex/AGENTS.md	ab0957e8ed6a9544004a658fdb345f43e63e4a51
+file	.codex/AGENTS.md	b8ff67b96f1bd0e403d6b59edd7e2353ea1e7bf1
+file	.codex/AGENTS.md	ce1aaf92e87c0a63869f18c96afc78bda435e2bc
+file	.codex/AGENTS.md	cf67e717bd3c2accbc9246c9798241f952169b84
+file	.codex/AGENTS.md	d1f6cf86aa092cd825355d1b30817956a86d90c7
+file	.codex/AGENTS.md	d23884044278bbffdf3507a0c449d6d50b2cbd03
+file	.codex/AGENTS.md	e0a2b289940284f12801f414b63a011c5844a81d
+file	.codex/commands/analyze.md	84a679f36f8893b4d6d24303408c69b9b09e32ab
+file	.codex/commands/consult.md	0a6c08e1cdfc0cc4f2b0594fd460c79e652cc603
+file	.codex/commands/review-architecture.md	5d080e314d19d70967c5db0489c6b254b57534b4
+file	.codex/commands/review-architecture.md	f5ea21af12c3cb1ba3e0808d490b936b5b671fb4
+file	.codex/commands/update-design.md	006d22ffd4077889c2f713b8715adad29c7d2f75
+file	.codex/commands/update-design.md	12d84e5f64fa3c0e3c7186881e504dba3af391d5
+file	.codex/config.orchestra.toml	0a675ce5986f417adf35a5f5bdbd6c7f0922d1c2
+file	.codex/config.orchestra.toml	1e2c350d22f2969869445ca6ccfc3a27dbbb6631
+file	.codex/config.orchestra.toml	202e318096184b53f29fa6d69cc7cd9989b63f0d
+file	.codex/config.orchestra.toml	355eece1e4cc136589f8a8d275d37189bce52f45
+file	.codex/config.orchestra.toml	3a441a4083197cb30f6daca62b2a9142ca265563
+file	.codex/config.orchestra.toml	598cf23e6fc53c9f4d4d9e65983540c6aa5a7586
+file	.codex/config.orchestra.toml	795bfb352b4ea5da71db18429eb99a4d32dcb006
+file	.codex/config.orchestra.toml	8b68229b7680d5dea7483d5db5236309adf7011f
+file	.codex/config.orchestra.toml	9916b251b8456206869bd844f83afd6d9e6097c4
+file	.codex/config.orchestra.toml	9c491466dca4a77e7978568d6aecd0c495076f64
+file	.codex/config.orchestra.toml	9e9c33af7f6ef7358dac0057ca31cc47d9c98e64
+file	.codex/config.orchestra.toml	d49496ab26f3bd2f69914263010739143e532148
+file	.codex/config.orchestra.toml	e7fd670fb5318ea83f4998ffdb162b7e8a477b27
+file	.codex/config.orchestra.toml	f72dfa6b1988b9d4c3ffa873edd2add813919ae9
+file	.codex/config.orchestra.toml	ff965e74bf4b8890739dd8e4e8d27615e35b25f2
+file	.codex/config.toml	0a675ce5986f417adf35a5f5bdbd6c7f0922d1c2
+file	.codex/config.toml	1e2c350d22f2969869445ca6ccfc3a27dbbb6631
+file	.codex/config.toml	202e318096184b53f29fa6d69cc7cd9989b63f0d
+file	.codex/config.toml	355eece1e4cc136589f8a8d275d37189bce52f45
+file	.codex/config.toml	3a441a4083197cb30f6daca62b2a9142ca265563
+file	.codex/config.toml	598cf23e6fc53c9f4d4d9e65983540c6aa5a7586
+file	.codex/config.toml	795bfb352b4ea5da71db18429eb99a4d32dcb006
+file	.codex/config.toml	8b68229b7680d5dea7483d5db5236309adf7011f
+file	.codex/config.toml	9916b251b8456206869bd844f83afd6d9e6097c4
+file	.codex/config.toml	9c491466dca4a77e7978568d6aecd0c495076f64
+file	.codex/config.toml	9e9c33af7f6ef7358dac0057ca31cc47d9c98e64
+file	.codex/config.toml	d49496ab26f3bd2f69914263010739143e532148
+file	.codex/config.toml	e7fd670fb5318ea83f4998ffdb162b7e8a477b27
+file	.codex/config.toml	f72dfa6b1988b9d4c3ffa873edd2add813919ae9
+file	.codex/config.toml	ff965e74bf4b8890739dd8e4e8d27615e35b25f2
+file	.codex/prompts/analyze.md	1e50c53ab4076bcbb36755437b31bd7d36ad7291
+file	.codex/prompts/analyze.md	84a679f36f8893b4d6d24303408c69b9b09e32ab
+file	.codex/prompts/consult.md	0a6c08e1cdfc0cc4f2b0594fd460c79e652cc603
+file	.codex/prompts/consult.md	1f764533ededb0ed97699c27fcc76e4c4e199330
+file	.codex/prompts/review-architecture.md	c72a1301f736bf9092df329e6cd5c28896bd1e83
+file	.codex/prompts/review-architecture.md	f5ea21af12c3cb1ba3e0808d490b936b5b671fb4
+file	.codex/prompts/update-design.md	12d84e5f64fa3c0e3c7186881e504dba3af391d5
+file	.codex/prompts/update-design.md	b8e21fe35a9af9974558ead5516a71b6e567e478
+file	.codex/skills/context-loader/SKILL.md	11c3ef9536a4f868500ad6a8ec029fc1251ddfe9
+file	.gemini/GEMINI.md	08fc6214cd37b5c5ba132f8ca98a32d592cd6c07
+file	.gemini/GEMINI.md	183c1b16fc97a87bfc251b230c5607bb7d1c7083
+file	.gemini/GEMINI.md	281f636716d8b2aa98c88f4eb3034768200a3b31
+file	.gemini/GEMINI.md	28214dd7c949a85518ca9719251648b8738639c2
+file	.gemini/GEMINI.md	30fe2b3154fda77d556fb57ea2abccb247047f5f
+file	.gemini/GEMINI.md	5e9502598c6d7932b87098fe8ace24e9910cc2ea
+file	.gemini/GEMINI.md	6237b1a11ea4149ff88b3e205e175bb05d3156da
+file	.gemini/GEMINI.md	6c43023a948cc90d85169e1acc8d8ced245ef3e7
+file	.gemini/GEMINI.md	df432d49f3f86b6586e7c09c137a09ad83a39d22
+file	.gemini/settings.json	142940f1205c27318eb41d58c33696c988ba4722
+file	.gemini/settings.json	8af4e802aa36505126f98c0995d7dc5199056f64
+file	.gemini/settings.json	b5c01c35fb8bc866e3c411bad6b589ea1c51a2f6
+file	.gemini/settings.json	ca7830421b46b1e16db0c6335eb29e3c02bb1435
+file	.gemini/skills/context-loader/SKILL.md	0494ab2d9e228f601aa04f3daa9aea738664db31
+file	.gemini/skills/context-loader/SKILL.md	11208d484db9d88c297b0f6f57ffae022ee9e43c
+link	.agent/docs	../.claude/docs
+link	.codex/commands	../.agent/commands
+link	.codex/skills	../.agent/skills
+link	.codex/skills/design-tracker	../../.agent/skills/design-tracker
+link	.codex/skills/design-tracker	../../.claude/skills/design-tracker
