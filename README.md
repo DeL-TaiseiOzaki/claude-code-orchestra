@@ -165,6 +165,13 @@ The JSON shows `model`, `family`, `effort`, where the catalog came from
 under `.claude/logs/model-cache/` (git-ignored); `model_resolver.py --refresh`
 forces a fetch.
 
+The catalog comes from the installed CLI, and an old CLI does not list newer
+models. Keep the CLIs current. The cache is refetched automatically when the CLI
+executable changes, for example after an upgrade. For Codex, every call also warns
+while the installed CLI is older than the latest npm release, and the resolver
+JSON shows `cli_version` and `latest_cli_version`. The warning names the update
+command; nothing is updated automatically.
+
 Per-call overrides on both wrappers, in order of precedence:
 
 1. `--model ID` uses exactly that id and skips the catalog.

@@ -18,6 +18,17 @@ closed and a timeout, and the cache is re-validated on every read. A failed
 fetch degrades to a stale cache, then to the CLI's own default model; only an
 explicitly requested ``--family`` that cannot be resolved is an error.
 
+An old CLI lists only the models it knows, so a stale CLI silently hides newer
+models. Two guards cover that. The cache records the identity of the
+executable it was read from (real path, size, mtime, ctime, inode), and a
+record from a different executable -- or one without an identity -- is not
+served as fresh. And a profile may declare ``model_policy.version_check``: on
+every catalog refetch the installed and the latest released CLI versions are
+queried, stored in the cache, and every resolution served from that record
+warns while the installed CLI is older. A failed or unparseable version query
+records "unknown", never "up to date", and is retried on the next refetch
+(within one ``cache_ttl_sec``). Nothing is ever updated automatically.
+
 Usage:
     python3 model_resolver.py --cli codex
     python3 model_resolver.py --cli codex --top
@@ -63,6 +74,38 @@ EXECUTABLE_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 ARG_RE = re.compile(r"[A-Za-z0-9._=-]{1,64}")
 FLAG_RE = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,61}")
 DOTTED_KEY_RE = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+# A scoped npm package name such as "@scope/name": argv only, never a shell.
+PACKAGE_ARG_RE = re.compile(r"@[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
+# One line of `<cli> --version` / `npm view <pkg> version` output: an optional
+# program name, a numeric dotted version, an optional pre-release/build suffix.
+CLI_VERSION_OUTPUT_RE = re.compile(
+    r"(?:[A-Za-z][A-Za-z0-9._-]{0,63}[ \t]+)?v?"
+    r"(\d{1,6}(?:\.\d{1,6}){1,3})(?:[-+][0-9A-Za-z.+-]{1,64})?"
+)
+CLI_VERSION_RE = re.compile(r"\d{1,6}(?:\.\d{1,6}){1,3}")
+PINNED_CLI_VERSION_RE = re.compile(r"\d+\.\d+")
+# A version check only reads. Verbs that install, update, remove, or run
+# something are refused in its commands, so a profile edit cannot turn the
+# check into an automatic update.
+MUTATING_VERBS = frozenset(
+    {
+        "add",
+        "ci",
+        "exec",
+        "i",
+        "install",
+        "link",
+        "publish",
+        "remove",
+        "rm",
+        "run",
+        "uninstall",
+        "up",
+        "update",
+        "upgrade",
+        "x",
+    }
+)
 VERSION_LITERAL_RE = re.compile(r"(^|[^A-Za-z0-9_])(gpt|gemini)-[0-9]")
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 EFFORT_RANK = {effort: rank for rank, effort in enumerate(EFFORT_ORDER)}
@@ -96,6 +139,9 @@ POLICY_KEYS = (
     "cache_ttl_sec",
     "degraded_cache_ttl_sec",
 )
+POLICY_OPTIONAL_KEYS = ("version_check",)
+VERSION_CHECK_KEYS = ("installed_command", "latest_command", "update_hint")
+VERSION_COMMAND_KEYS = ("argv", "timeout_sec")
 COMMAND_KEYS = ("source", "argv", "timeout_sec")
 CODEX_KEYS = ("default_sandbox", "effort_config_key", "config_defaults")
 HEADLESS_KEYS = (
@@ -112,6 +158,9 @@ HEADLESS_KEYS = (
 MAX_PROFILE_BYTES = 65_536
 MAX_CATALOG_COMMANDS = 3
 MAX_COMMAND_TIMEOUT_SEC = 120
+MAX_VERSION_TIMEOUT_SEC = 30
+MAX_VERSION_OUTPUT_CHARS = 256
+MAX_UPDATE_HINT_CHARS = 200
 MIN_TTL_SEC = 60
 MAX_TTL_SEC = 604_800
 MAX_TIMEOUT_MARGIN_SEC = 300
@@ -129,8 +178,13 @@ MODEL_SOURCE_CLI_DEFAULT = "cli-default"
 MAX_CATALOG_ENTRIES = 500
 MAX_CATALOG_CHARS = 1_000_000
 MAX_CACHE_BYTES = 4_000_000
+# Records gained "executable", "cli_version" and "latest_cli_version" without a
+# format bump: older readers ignore them, and a record lacking "executable" is
+# simply never served as fresh (it can still back a stale-cache fallback).
 CACHE_FORMAT = 1
 CACHE_DIR_PARTS = (".claude", "logs", "model-cache")
+IDENTITY_KEYS = ("path", "size", "mtime_ns", "ctime_ns", "inode")
+MAX_IDENTITY_PATH_CHARS = 4096
 
 EXIT_OK = 0
 EXIT_BAD_ARGS = 1
@@ -162,6 +216,21 @@ class CatalogCommand:
 
 
 @dataclass(frozen=True)
+class VersionCommand:
+    argv: tuple[str, ...]
+    timeout_sec: int
+
+
+@dataclass(frozen=True)
+class VersionCheck:
+    """How to tell whether the installed CLI is older than its latest release."""
+
+    installed_command: VersionCommand
+    latest_command: VersionCommand
+    update_hint: str
+
+
+@dataclass(frozen=True)
 class ModelPolicy:
     family: str
     top_family: str
@@ -171,6 +240,23 @@ class ModelPolicy:
     catalog_commands: tuple[CatalogCommand, ...]
     cache_ttl_sec: int
     degraded_cache_ttl_sec: int
+    # Optional: absent means no version check, exactly as before it existed.
+    version_check: VersionCheck | None = None
+
+
+@dataclass(frozen=True)
+class ExecutableIdentity:
+    """What PATH resolves the CLI executable to, as cheap stat fields.
+
+    An npm upgrade or a replaced native binary creates a new file, so at least
+    one of these changes; nothing here spawns a process.
+    """
+
+    path: str
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+    inode: int
 
 
 @dataclass(frozen=True)
@@ -221,8 +307,14 @@ class Catalog:
     models: tuple[CatalogModel, ...]
     fetched_at: datetime | None
     error: str | None
-    # Additive: non-fatal problems met while loading (a cache write failure).
+    # Additive: non-fatal problems met while loading (a cache write failure,
+    # an installed CLI older than its latest release).
     warnings: tuple[str, ...] = ()
+    cli_version: str | None = None
+    latest_cli_version: str | None = None
+    # A stale-cache record read from another executable (or one predating
+    # executable tracking): its models may not be what the current CLI lists.
+    executable_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -236,6 +328,8 @@ class Resolution:
     warnings: tuple[str, ...]
     cache_file: str | None
     error: str | None
+    cli_version: str | None = None
+    latest_cli_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -243,9 +337,17 @@ class _CacheEntry:
     source: str
     fetched_at: datetime
     models: tuple[CatalogModel, ...]
+    # has_identity is False for a record without a valid "executable" field.
+    has_identity: bool = False
+    identity: ExecutableIdentity | None = None
+    cli_version: str | None = None
+    latest_cli_version: str | None = None
 
 
 Runner = Callable[[Sequence[str], int], str]
+# (version check) -> (installed version, latest released version), each None
+# when unknown. Injectable so tests never run a real CLI or reach a registry.
+VersionProbe = Callable[[VersionCheck], tuple[str | None, str | None]]
 
 
 # =============================================================================
@@ -256,11 +358,15 @@ def _fail(where: str, key: str, message: str) -> NoReturn:
 
 
 def _check_keys(
-    obj: dict[str, Any], where: str, prefix: str, allowed: Sequence[str]
+    obj: dict[str, Any],
+    where: str,
+    prefix: str,
+    allowed: Sequence[str],
+    optional: Sequence[str] = (),
 ) -> None:
-    """Unknown keys are an error so a typo fails loudly; all listed are required."""
+    """Unknown keys are an error so a typo fails loudly; *allowed* are required."""
     for key in obj:
-        if key not in allowed:
+        if key not in allowed and key not in optional:
             _fail(where, f"{prefix}{key}", "is not a known key")
     for key in allowed:
         if key not in obj:
@@ -354,9 +460,69 @@ def _parse_command(
     return CatalogCommand(source, argv, timeout)
 
 
+def _parse_version_command(
+    raw: dict[str, Any], key: str, where: str, prefix: str, executable: str | None
+) -> VersionCommand:
+    """Parse one version command; *executable* pins argv[0] when given."""
+    field = f"{prefix}{key}"
+    item = _get_object(raw, key, where, prefix)
+    _check_keys(item, where, f"{field}.", VERSION_COMMAND_KEYS)
+    argv = item["argv"]
+    if not isinstance(argv, list) or not argv:
+        _fail(where, f"{field}.argv", "must be a non-empty list of strings")
+    head = argv[0]
+    if not isinstance(head, str) or not EXECUTABLE_RE.fullmatch(head):
+        _fail(where, f"{field}.argv", f"argv[0] must match {EXECUTABLE_RE.pattern}")
+    if executable is not None and head != executable:
+        _fail(where, f"{field}.argv", f"must start with the executable {executable!r}")
+    for arg in argv[1:]:
+        if not isinstance(arg, str) or not (
+            ARG_RE.fullmatch(arg) or PACKAGE_ARG_RE.fullmatch(arg)
+        ):
+            _fail(
+                where,
+                f"{field}.argv",
+                f"items must match {ARG_RE.pattern} or {PACKAGE_ARG_RE.pattern}",
+            )
+        if arg.lower() in MUTATING_VERBS:
+            _fail(where, f"{field}.argv", f"must only read; {arg!r} is refused")
+    timeout = _get_int(
+        item, "timeout_sec", where, f"{field}.", 1, MAX_VERSION_TIMEOUT_SEC
+    )
+    return VersionCommand(tuple(argv), timeout)
+
+
+def _parse_version_check(
+    raw: dict[str, Any], executable: str, where: str
+) -> VersionCheck:
+    prefix = "model_policy.version_check."
+    _check_keys(raw, where, prefix, VERSION_CHECK_KEYS)
+    hint = _get_str(raw, "update_hint", where, prefix, max_len=MAX_UPDATE_HINT_CHARS)
+    if PINNED_CLI_VERSION_RE.search(hint) or not hint.isprintable():
+        _fail(
+            where,
+            f"{prefix}update_hint",
+            "must be printable text naming no version (the latest, not a pin)",
+        )
+    return VersionCheck(
+        installed_command=_parse_version_command(
+            raw, "installed_command", where, prefix, executable
+        ),
+        latest_command=_parse_version_command(
+            raw, "latest_command", where, prefix, None
+        ),
+        update_hint=hint,
+    )
+
+
 def _parse_policy(raw: dict[str, Any], executable: str, where: str) -> ModelPolicy:
     prefix = "model_policy."
-    _check_keys(raw, where, prefix, POLICY_KEYS)
+    _check_keys(raw, where, prefix, POLICY_KEYS, POLICY_OPTIONAL_KEYS)
+    version_check: VersionCheck | None = None
+    if "version_check" in raw:
+        version_check = _parse_version_check(
+            _get_object(raw, "version_check", where, prefix), executable, where
+        )
     family = _get_str(raw, "family", where, prefix, FAMILY_RE)
     top_family = _get_str(raw, "top_family", where, prefix, FAMILY_RE)
     if top_family == family:
@@ -392,6 +558,7 @@ def _parse_policy(raw: dict[str, Any], executable: str, where: str) -> ModelPoli
         catalog_commands=commands,
         cache_ttl_sec=cache_ttl,
         degraded_cache_ttl_sec=degraded_ttl,
+        version_check=version_check,
     )
 
 
@@ -774,6 +941,113 @@ def run_catalog_command(argv: Sequence[str], timeout_sec: int) -> str:
     return result.stdout
 
 
+def executable_identity(
+    executable: str, search_path: str | None = None
+) -> ExecutableIdentity | None:
+    """Stat the file PATH (or *search_path*) resolves *executable* to.
+
+    Returns None when it is not found or cannot be stat'ed.
+    """
+    found = shutil.which(executable, path=search_path)
+    if found is None:
+        return None
+    try:
+        real = os.path.realpath(found)
+        info = os.stat(real)
+    except OSError:
+        return None
+    return ExecutableIdentity(
+        real, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
+    )
+
+
+def identity_to_json(identity: ExecutableIdentity | None) -> dict[str, Any] | None:
+    """The cache record's ``executable`` value: an object, or null if not on PATH."""
+    if identity is None:
+        return None
+    return {key: getattr(identity, key) for key in IDENTITY_KEYS}
+
+
+def _identity_from_json(value: object) -> tuple[bool, ExecutableIdentity | None]:
+    """Return (valid, identity); ``null`` is a valid "not on PATH" identity."""
+    if value is None:
+        return True, None
+    if not isinstance(value, dict) or set(value) != set(IDENTITY_KEYS):
+        return False, None
+    path = value["path"]
+    if not isinstance(path, str) or not 1 <= len(path) <= MAX_IDENTITY_PATH_CHARS:
+        return False, None
+    numbers = [value[key] for key in IDENTITY_KEYS[1:]]
+    if any(isinstance(n, bool) or not isinstance(n, int) for n in numbers):
+        return False, None
+    size, mtime_ns, ctime_ns, inode = numbers
+    return True, ExecutableIdentity(path, size, mtime_ns, ctime_ns, inode)
+
+
+def parse_cli_version(text: str) -> str | None:
+    """Pull the numeric version out of one line of version output, or None."""
+    if not isinstance(text, str) or len(text) > MAX_VERSION_OUTPUT_CHARS:
+        return None
+    match = CLI_VERSION_OUTPUT_RE.fullmatch(text.strip())
+    return match.group(1) if match else None
+
+
+def _is_older(installed: str, latest: str) -> bool:
+    """Compare dotted versions as integer tuples, padding with zeros (1.2 == 1.2.0)."""
+    left = [int(part) for part in installed.split(".")]
+    right = [int(part) for part in latest.split(".")]
+    width = max(len(left), len(right))
+    left += [0] * (width - len(left))
+    right += [0] * (width - len(right))
+    return tuple(left) < tuple(right)
+
+
+def _run_version_command(command: VersionCommand, runner: Runner) -> str | None:
+    try:
+        return parse_cli_version(runner(command.argv, command.timeout_sec))
+    except CatalogError:
+        return None
+
+
+def probe_cli_versions(
+    check: VersionCheck, runner: Runner = run_catalog_command
+) -> tuple[str | None, str | None]:
+    """Return (installed, latest) CLI versions; a failure yields None, never raises.
+
+    The latest-version tool is looked up first without spawning anything, and
+    the registry is only asked once the installed version is known, so a
+    machine without that tool, or a CLI whose version is unreadable, pays for
+    at most one local process.
+    """
+    if shutil.which(check.latest_command.argv[0]) is None:
+        return None, None
+    installed = _run_version_command(check.installed_command, runner)
+    if installed is None:
+        return None, None
+    return installed, _run_version_command(check.latest_command, runner)
+
+
+def outdated_cli_warning(
+    profile: Profile, installed: str | None, latest: str | None
+) -> str | None:
+    """The warning for an installed CLI older than its latest release, or None."""
+    check = profile.model_policy.version_check
+    if check is None or installed is None or latest is None:
+        return None
+    if not _is_older(installed, latest):
+        return None
+    return (
+        f"{profile.cli} CLI {installed} is older than the latest release {latest}; "
+        f"its catalog may not list the newest models. Update: {check.update_hint}"
+    )
+
+
+def _cached_version(value: object) -> str | None:
+    if isinstance(value, str) and CLI_VERSION_RE.fullmatch(value):
+        return value
+    return None
+
+
 def _as_utc(moment: datetime) -> datetime:
     """A naive datetime is taken to be UTC."""
     if moment.tzinfo is None:
@@ -818,7 +1092,18 @@ def _read_cache(profile: Profile, project_root: Path) -> _CacheEntry | None:
     models = tuple(model for model in built if model is not None)
     if not models:
         return None
-    return _CacheEntry(str(raw["source"]), fetched_at, models)
+    has_identity, identity = (
+        _identity_from_json(raw["executable"]) if "executable" in raw else (False, None)
+    )
+    return _CacheEntry(
+        str(raw["source"]),
+        fetched_at,
+        models,
+        has_identity,
+        identity,
+        _cached_version(raw.get("cli_version")),
+        _cached_version(raw.get("latest_cli_version")),
+    )
 
 
 def _is_fresh(entry: _CacheEntry, policy: ModelPolicy, now: datetime) -> bool:
@@ -830,21 +1115,33 @@ def _is_fresh(entry: _CacheEntry, policy: ModelPolicy, now: datetime) -> bool:
     return 0 <= (now - entry.fetched_at).total_seconds() < ttl
 
 
+@dataclass(frozen=True)
+class _Fetched:
+    """What one successful refetch learned, ready to be written to the cache."""
+
+    source: str
+    models: tuple[CatalogModel, ...]
+    identity: ExecutableIdentity | None
+    cli_version: str | None
+    latest_cli_version: str | None
+
+
 def _write_cache(
-    profile: Profile,
-    project_root: Path,
-    source: str,
-    models: tuple[CatalogModel, ...],
-    now: datetime,
+    profile: Profile, project_root: Path, fetched: _Fetched, now: datetime
 ) -> tuple[str | None, str | None]:
     """Atomically write the cache; return (repo-relative path, warning)."""
     path = cache_path(project_root, profile.cli)
     payload = {
         "format": CACHE_FORMAT,
         "cli": profile.cli,
-        "source": source,
+        "source": fetched.source,
         "fetched_at": now.isoformat(),
-        "models": [{"id": m.model_id, "efforts": list(m.efforts)} for m in models],
+        "executable": identity_to_json(fetched.identity),
+        "cli_version": fetched.cli_version,
+        "latest_cli_version": fetched.latest_cli_version,
+        "models": [
+            {"id": m.model_id, "efforts": list(m.efforts)} for m in fetched.models
+        ],
     }
     temp_name: str | None = None
     try:
@@ -875,20 +1172,29 @@ def load_catalog(
     *,
     refresh: bool = False,
     runner: Runner = run_catalog_command,
+    version_probe: VersionProbe | None = None,
 ) -> tuple[Catalog, str | None]:
     """Return (catalog, repo-relative cache file written by this call or None).
 
-    Fresh cache, then each catalog command in order, then a stale cache, then
-    an empty catalog with ``source == "none"``. Never raises a CatalogError.
+    Fresh cache read from the same executable, then each catalog command in
+    order, then a stale cache, then an empty catalog with ``source == "none"``.
+    Never raises a CatalogError. *version_probe* defaults to
+    ``probe_cli_versions`` and runs only after a successful refetch.
     """
     moment = _as_utc(now)
     policy = profile.model_policy
+    identity = executable_identity(profile.executable)
     cached = _read_cache(profile, project_root)
-    if not refresh and cached is not None and _is_fresh(cached, policy, moment):
-        catalog = Catalog(
-            profile.cli, SOURCE_CACHE, cached.models, cached.fetched_at, None
-        )
-        return catalog, None
+    same_executable = (
+        cached is not None and cached.has_identity and cached.identity == identity
+    )
+    if (
+        not refresh
+        and cached is not None
+        and same_executable
+        and _is_fresh(cached, policy, moment)
+    ):
+        return _cached_catalog(profile, cached, SOURCE_CACHE, None, True), None
     errors: list[str] = []
     for command in policy.catalog_commands:
         try:
@@ -903,25 +1209,77 @@ def load_catalog(
         if not models:
             errors.append(f"{command.source} catalog unparseable")
             continue
-        cache_file, warning = _write_cache(
-            profile, project_root, command.source, models, moment
-        )
+        installed, latest = _probe_versions(policy.version_check, version_probe)
+        if executable_identity(profile.executable) != identity:
+            # Replaced mid-fetch: the catalog and the versions may describe two
+            # different CLIs. Keep the pre-fetch identity so the next call
+            # refetches, and record the versions as unknown.
+            installed = latest = None
+        fetched = _Fetched(command.source, models, identity, installed, latest)
+        cache_file, write_warning = _write_cache(profile, project_root, fetched, moment)
+        outdated = outdated_cli_warning(profile, installed, latest)
         catalog = Catalog(
             profile.cli,
             command.source,
             models,
             moment,
             "; ".join(errors) or None,
-            (warning,) if warning else (),
+            tuple(w for w in (write_warning, outdated) if w),
+            installed,
+            latest,
         )
         return catalog, cache_file
     error = "; ".join(errors) or "no catalog command succeeded"
     if cached is not None:
-        stale = Catalog(
-            profile.cli, SOURCE_STALE, cached.models, cached.fetched_at, error
-        )
+        stale = _cached_catalog(profile, cached, SOURCE_STALE, error, same_executable)
         return stale, None
     return Catalog(profile.cli, SOURCE_NONE, (), None, error), None
+
+
+def _probe_versions(
+    check: VersionCheck | None, version_probe: VersionProbe | None
+) -> tuple[str | None, str | None]:
+    """Run the profile's version check, if any; looked up at call time.
+
+    The check is advisory: an error in it means "unknown", never a failed
+    resolution, so the errors a probe can meet are converted here.
+    """
+    if check is None:
+        return None, None
+    probe = version_probe if version_probe is not None else probe_cli_versions
+    try:
+        installed, latest = probe(check)
+    except (CatalogError, OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+    return _cached_version(installed), _cached_version(latest)
+
+
+def _cached_catalog(
+    profile: Profile,
+    cached: _CacheEntry,
+    source: str,
+    error: str | None,
+    same_executable: bool,
+) -> Catalog:
+    """A catalog served from a cache record, carrying its version warning.
+
+    The recorded versions describe the executable the record was read from, so
+    they are only reported (and only warn) while that is still the one on PATH.
+    """
+    installed = cached.cli_version if same_executable else None
+    latest = cached.latest_cli_version if same_executable else None
+    outdated = outdated_cli_warning(profile, installed, latest)
+    return Catalog(
+        profile.cli,
+        source,
+        cached.models,
+        cached.fetched_at,
+        error,
+        (outdated,) if outdated else (),
+        installed,
+        latest,
+        executable_changed=not same_executable,
+    )
 
 
 # =============================================================================
@@ -945,6 +1303,7 @@ def resolve_model(
     refresh: bool = False,
     catalog_text: str | None = None,
     runner: Runner = run_catalog_command,
+    version_probe: VersionProbe | None = None,
 ) -> Resolution:
     """Resolve the profile's policy (or an override) to a model id.
 
@@ -962,14 +1321,26 @@ def resolve_model(
         catalog, cache_file = _file_catalog(profile, catalog_text), None
     else:
         catalog, cache_file = load_catalog(
-            profile, project_root, now, refresh=refresh, runner=runner
+            profile,
+            project_root,
+            now,
+            refresh=refresh,
+            runner=runner,
+            version_probe=version_probe,
         )
     warnings = list(catalog.warnings)
     if catalog.source == SOURCE_STALE and catalog.fetched_at is not None:
-        warnings.append(
+        stale_warning = (
             f"model catalog unavailable ({catalog.error}); using cached catalog "
             f"from {catalog.fetched_at.isoformat()}"
         )
+        if catalog.executable_changed:
+            stale_warning += (
+                f", which was not read from the {cli} executable now on PATH "
+                "(the CLI changed, or the cache predates executable tracking), "
+                "so it may not list that CLI's models"
+            )
+        warnings.append(stale_warning)
     selected = select_model(catalog.models, target, requested, policy.effort_in_id)
     if selected is None and top and not explicit and catalog.models:
         warnings.append(
@@ -992,6 +1363,8 @@ def resolve_model(
             warnings=tuple(warnings),
             cache_file=cache_file,
             error=error,
+            cli_version=catalog.cli_version,
+            latest_cli_version=catalog.latest_cli_version,
         )
 
     if selected is not None:
@@ -1204,6 +1577,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "catalog_source": resolution.catalog_source,
             "catalog_error": resolution.catalog_error,
             "cache_file": resolution.cache_file,
+            "cli_version": resolution.cli_version,
+            "latest_cli_version": resolution.latest_cli_version,
             "warnings": list(resolution.warnings),
             "artifacts": [resolution.cache_file] if resolution.cache_file else [],
             "error": resolution.error,
