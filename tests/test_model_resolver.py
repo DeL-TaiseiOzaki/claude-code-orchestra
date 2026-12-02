@@ -46,6 +46,22 @@ def _load_module() -> ModuleType:
 
 
 mr = _load_module()
+# The real implementations, kept before the autouse fixture below stubs them.
+REAL_EXECUTABLE_IDENTITY = mr.executable_identity
+REAL_PROBE_CLI_VERSIONS = mr.probe_cli_versions
+FIXED_IDENTITY = mr.ExecutableIdentity("/opt/fake/bin/codex", 100, 1, 2, 3)
+OTHER_IDENTITY = mr.ExecutableIdentity("/opt/fake/bin/codex", 120, 5, 6, 7)
+
+
+@pytest.fixture(autouse=True)
+def hermetic_cli_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never stat the real CLI on PATH nor run its version check / ask npm.
+
+    In-process tests inject the catalog runner; these two lookups default to the
+    real machine, so they are pinned here. Subprocess tests use a private PATH.
+    """
+    monkeypatch.setattr(mr, "executable_identity", lambda _name: FIXED_IDENTITY)
+    monkeypatch.setattr(mr, "probe_cli_versions", lambda _check: (None, None))
 
 
 # --- helpers -----------------------------------------------------------------
@@ -991,6 +1007,7 @@ def test_load_catalog_with_cached_bad_effort_drops_only_that_effort(
                 "cli": "codex",
                 "source": "live",
                 "fetched_at": NOW.isoformat(),
+                "executable": mr.identity_to_json(FIXED_IDENTITY),
                 "models": [{"id": "gpt-6.2-sol", "efforts": ["high", "$(id)"]}],
             }
         ),
@@ -1309,6 +1326,8 @@ def test_cli_with_catalog_file_reports_resolution(tmp_path: Path) -> None:
         "catalog_source": "file",
         "catalog_error": None,
         "cache_file": None,
+        "cli_version": None,
+        "latest_cli_version": None,
         "warnings": [],
         "artifacts": [],
         "error": None,
@@ -1451,3 +1470,961 @@ def test_cli_check_profiles_with_invalid_profile_exits_two(tmp_path: Path) -> No
     assert payload["profiles"][0]["path"] == ".claude/skills/codex-system/cli.json"
     assert len(payload["errors"]) == 1
     assert "headless.unknown" in payload["errors"][0]
+
+
+# --- executable identity: a changed CLI invalidates the cache -----------------------
+
+
+def _cache_record(root: Path, cli: str = "codex") -> dict[str, Any]:
+    path = root / ".claude" / "logs" / "model-cache" / f"{cli}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _rewrite_cache(root: Path, record: dict[str, Any], cli: str = "codex") -> None:
+    path = root / ".claude" / "logs" / "model-cache" / f"{cli}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_load_catalog_with_live_success_records_the_executable_identity(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+
+    # Act
+    mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+
+    # Assert
+    record = _cache_record(tmp_path)
+    assert record["executable"] == {
+        "path": "/opt/fake/bin/codex",
+        "size": 100,
+        "mtime_ns": 1,
+        "ctime_ns": 2,
+        "inode": 3,
+    }
+    assert record["cli_version"] is None
+    assert record["latest_cli_version"] is None
+
+
+def test_load_catalog_with_unchanged_identity_hits_the_cache(tmp_path: Path) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, calls = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+
+    # Act
+    catalog, cache_file = mr.load_catalog(
+        profile, tmp_path, NOW + timedelta(hours=1), runner=runner
+    )
+
+    # Assert
+    assert catalog.source == "cache"
+    assert cache_file is None
+    assert calls == [CODEX_LIVE]
+
+
+def test_load_catalog_with_changed_identity_refetches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, calls = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+    monkeypatch.setattr(mr, "executable_identity", lambda _name: OTHER_IDENTITY)
+
+    # Act
+    catalog, cache_file = mr.load_catalog(
+        profile, tmp_path, NOW + timedelta(minutes=1), runner=runner
+    )
+
+    # Assert
+    assert catalog.source == "live"
+    assert cache_file is not None
+    assert calls == [CODEX_LIVE, CODEX_LIVE]
+    assert _cache_record(tmp_path)["executable"]["size"] == 120
+
+
+def test_load_catalog_with_executable_gone_from_path_refetches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+    monkeypatch.setattr(mr, "executable_identity", lambda _name: None)
+    missing, calls = fake_runner(
+        {CODEX_LIVE: mr.CliMissingError("codex not installed")}
+    )
+
+    # Act
+    catalog, _ = mr.load_catalog(profile, tmp_path, NOW, runner=missing)
+
+    # Assert
+    assert catalog.source == "stale-cache"
+    assert catalog.executable_changed is True
+    assert calls == [CODEX_LIVE]
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        KeyError,
+        "codex",
+        {"path": "/x", "size": 1, "mtime_ns": 1, "ctime_ns": 1},
+        {"path": "/x", "size": True, "mtime_ns": 1, "ctime_ns": 1, "inode": 1},
+        {"path": "", "size": 1, "mtime_ns": 1, "ctime_ns": 1, "inode": 1},
+    ],
+)
+def test_load_catalog_with_missing_or_invalid_identity_refetches(
+    tmp_path: Path, identity: object
+) -> None:
+    # Arrange: an old-format record (no "executable") or a tampered one.
+    profile = codex_profile(tmp_path)
+    runner, calls = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+    record = _cache_record(tmp_path)
+    if identity is KeyError:
+        del record["executable"]
+    else:
+        record["executable"] = identity
+    _rewrite_cache(tmp_path, record)
+
+    # Act
+    catalog, _ = mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+
+    # Assert
+    assert catalog.source == "live"
+    assert calls == [CODEX_LIVE, CODEX_LIVE]
+    assert _cache_record(tmp_path)["executable"]["path"] == "/opt/fake/bin/codex"
+
+
+def test_load_catalog_with_null_identity_matches_an_absent_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(mr, "executable_identity", lambda _name: None)
+    profile = codex_profile(tmp_path)
+    runner, calls = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+
+    # Act
+    catalog, _ = mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+
+    # Assert
+    assert _cache_record(tmp_path)["executable"] is None
+    assert catalog.source == "cache"
+    assert calls == [CODEX_LIVE]
+
+
+@pytest.mark.parametrize("change", ["identity", "old-format"])
+def test_resolve_model_with_stale_cache_from_another_executable_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    ok_runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=ok_runner)
+    if change == "identity":
+        monkeypatch.setattr(mr, "executable_identity", lambda _name: OTHER_IDENTITY)
+    else:
+        record = _cache_record(tmp_path)
+        del record["executable"]
+        _rewrite_cache(tmp_path, record)
+    failing, calls = fake_runner({})
+
+    # Act
+    result = mr.resolve_model(profile, tmp_path, NOW, runner=failing)
+
+    # Assert
+    assert result.model == "gpt-6.2-sol"
+    assert result.catalog_source == "stale-cache"
+    assert calls == [CODEX_LIVE, CODEX_BUNDLED]
+    assert len(result.warnings) == 1
+    assert result.warnings[0].startswith("model catalog unavailable (")
+    assert (
+        f"using cached catalog from {NOW.isoformat()}, which was not read from "
+        in (result.warnings[0])
+    )
+    assert "the codex executable now on PATH" in result.warnings[0]
+
+
+def test_resolve_model_with_stale_cache_from_same_executable_keeps_old_wording(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    ok_runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    mr.load_catalog(profile, tmp_path, NOW, runner=ok_runner)
+    failing, _ = fake_runner({})
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW + timedelta(days=1), runner=failing
+    )
+
+    # Assert
+    assert result.warnings[0].endswith(f"using cached catalog from {NOW.isoformat()}")
+
+
+def test_executable_identity_with_real_file_changes_when_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    target = bin_dir / "toolx"
+    target.write_text("#!/bin/sh\necho one\n", encoding="utf-8")
+    target.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    before = REAL_EXECUTABLE_IDENTITY("toolx")
+
+    # Act: replace it the way an installer does (a new file renamed over it).
+    replacement = bin_dir / "toolx.new"
+    replacement.write_text("#!/bin/sh\necho two\n", encoding="utf-8")
+    replacement.chmod(0o755)
+    os.replace(replacement, target)
+    after = REAL_EXECUTABLE_IDENTITY("toolx")
+
+    # Assert
+    assert before is not None and after is not None
+    assert before.path == after.path == os.path.realpath(target)
+    assert before != after
+    assert REAL_EXECUTABLE_IDENTITY("toolx") == after
+    assert REAL_EXECUTABLE_IDENTITY("no-such-tool-here") is None
+
+
+def test_executable_identity_with_symlink_stats_the_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: npm installs `bin/codex` as a symlink to the package's script.
+    real_dir = tmp_path / "pkg"
+    real_dir.mkdir()
+    script = real_dir / "cli.js"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "toolx").symlink_to(script)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    # Act
+    identity = REAL_EXECUTABLE_IDENTITY("toolx")
+
+    # Assert
+    assert identity is not None
+    assert identity.path == os.path.realpath(script)
+    assert identity.size == script.stat().st_size
+
+
+# --- version check: an outdated CLI warns on every resolution ----------------------
+
+
+def recording_probe(
+    *answers: tuple[str | None, str | None],
+) -> tuple[Callable[[Any], tuple[str | None, str | None]], list[Any]]:
+    """A version probe returning *answers* in turn (the last one repeats)."""
+    seen: list[Any] = []
+
+    def probe(check: Any) -> tuple[str | None, str | None]:
+        seen.append(check)
+        return answers[min(len(seen), len(answers)) - 1]
+
+    return probe, seen
+
+
+OUTDATED_WARNING = (
+    "codex CLI 0.144.6 is older than the latest release 0.172.0; its catalog may "
+    "not list the newest models. Update: npm install -g @openai/codex@latest"
+)
+
+
+def test_resolve_model_with_outdated_cli_warns_on_live_and_cached_resolutions(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, calls = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, seen = recording_probe(("0.144.6", "0.172.0"))
+
+    # Act
+    live = mr.resolve_model(profile, tmp_path, NOW, runner=runner, version_probe=probe)
+    cached = mr.resolve_model(
+        profile, tmp_path, NOW + timedelta(hours=1), runner=runner, version_probe=probe
+    )
+    top = mr.resolve_model(
+        profile, tmp_path, NOW, top=True, runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert live.catalog_source == "live"
+    assert cached.catalog_source == "cache"
+    for result in (live, cached, top):
+        assert result.model is not None
+        assert result.warnings == (OUTDATED_WARNING,)
+        assert (result.cli_version, result.latest_cli_version) == ("0.144.6", "0.172.0")
+    assert calls == [CODEX_LIVE]
+    assert len(seen) == 1
+    record = _cache_record(tmp_path)
+    assert (record["cli_version"], record["latest_cli_version"]) == (
+        "0.144.6",
+        "0.172.0",
+    )
+
+
+def test_resolve_model_with_outdated_cli_record_warns_from_a_stale_cache(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    ok_runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, _ = recording_probe(("0.144.6", "0.172.0"))
+    mr.load_catalog(profile, tmp_path, NOW, runner=ok_runner, version_probe=probe)
+    failing, _ = fake_runner({})
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW + timedelta(days=2), runner=failing
+    )
+
+    # Assert
+    assert result.catalog_source == "stale-cache"
+    assert OUTDATED_WARNING in result.warnings
+
+
+def test_resolve_model_with_outdated_record_from_another_executable_does_not_warn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the versions on record describe the executable that was replaced.
+    profile = codex_profile(tmp_path)
+    ok_runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, _ = recording_probe(("0.144.6", "0.172.0"))
+    mr.load_catalog(profile, tmp_path, NOW, runner=ok_runner, version_probe=probe)
+    monkeypatch.setattr(mr, "executable_identity", lambda _name: OTHER_IDENTITY)
+    failing, _ = fake_runner({})
+
+    # Act
+    result = mr.resolve_model(profile, tmp_path, NOW, runner=failing)
+
+    # Assert
+    assert result.catalog_source == "stale-cache"
+    assert OUTDATED_WARNING not in result.warnings
+    assert result.cli_version is None
+
+
+@pytest.mark.parametrize(
+    ("installed", "latest"),
+    [
+        ("0.172.0", "0.172.0"),
+        ("0.173.0", "0.172.0"),
+        ("0.172", "0.172.0"),
+        ("1.0.0", "0.999.999"),
+        (None, "0.172.0"),
+        ("0.144.6", None),
+        (None, None),
+    ],
+)
+def test_resolve_model_with_current_or_unknown_cli_version_does_not_warn(
+    tmp_path: Path, installed: str | None, latest: str | None
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, seen = recording_probe((installed, latest))
+
+    # Act
+    live = mr.resolve_model(profile, tmp_path, NOW, runner=runner, version_probe=probe)
+    cached = mr.resolve_model(
+        profile, tmp_path, NOW, runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert live.warnings == ()
+    assert cached.warnings == ()
+    assert cached.catalog_source == "cache"
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("installed", "latest"),
+    [("0.9.9", "0.10.0"), ("0.144.6", "0.172.0"), ("1.2", "1.2.1"), ("9", "10.0")],
+)
+def test_outdated_cli_warning_compares_numerically(
+    tmp_path: Path, installed: str, latest: str
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+
+    # Act
+    warning = mr.outdated_cli_warning(profile, installed, latest)
+
+    # Assert
+    assert warning is not None
+    assert warning.startswith(f"codex CLI {installed} is older than the latest")
+
+
+def test_resolve_model_with_hostile_probe_result_ignores_it(tmp_path: Path) -> None:
+    # Arrange: even an injected probe's answer is re-validated before use.
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, _ = recording_probe(("0.1.0; rm -rf /", "0.172.0"))
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW, runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert result.warnings == ()
+    assert _cache_record(tmp_path)["cli_version"] is None
+
+
+def test_resolve_model_with_failed_version_check_retries_on_the_next_refetch(
+    tmp_path: Path,
+) -> None:
+    # Arrange: the first check fails (recorded as unknown), the next succeeds.
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, seen = recording_probe((None, None), ("0.144.6", "0.172.0"))
+    mr.resolve_model(profile, tmp_path, NOW, runner=runner, version_probe=probe)
+
+    # Act
+    within_ttl = mr.resolve_model(
+        profile, tmp_path, NOW + timedelta(hours=11), runner=runner, version_probe=probe
+    )
+    after_ttl = mr.resolve_model(
+        profile, tmp_path, NOW + timedelta(hours=12), runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert within_ttl.catalog_source == "cache"
+    assert within_ttl.warnings == ()
+    assert after_ttl.catalog_source == "live"
+    assert after_ttl.warnings == (OUTDATED_WARNING,)
+    assert len(seen) == 2
+
+
+def test_resolve_model_with_refresh_reruns_the_version_check(tmp_path: Path) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+    probe, seen = recording_probe(("0.144.6", "0.172.0"), ("0.172.0", "0.172.0"))
+    mr.resolve_model(profile, tmp_path, NOW, runner=runner, version_probe=probe)
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW, refresh=True, runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert result.warnings == ()
+    assert len(seen) == 2
+
+
+def test_resolve_model_with_failed_catalog_fetch_skips_the_version_check(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    failing, _ = fake_runner({})
+    probe, seen = recording_probe(("0.144.6", "0.172.0"))
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW, runner=failing, version_probe=probe
+    )
+
+    # Assert
+    assert result.model_source == "cli-default"
+    assert seen == []
+
+
+def test_resolve_model_with_catalog_file_skips_the_version_check(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    probe, seen = recording_probe(("0.144.6", "0.172.0"))
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW, catalog_text=CODEX_CATALOG, version_probe=probe
+    )
+
+    # Assert
+    assert result.warnings == ()
+    assert seen == []
+
+
+@pytest.mark.parametrize("skill_dir", ["antigravity-system", "codex-system"])
+def test_resolve_model_with_profile_without_version_check_behaves_as_before(
+    tmp_path: Path, skill_dir: str
+) -> None:
+    # Arrange
+    data = profile_data(skill_dir)
+    data["model_policy"].pop("version_check", None)
+    profile = mr.load_profile(write_profile(tmp_path, skill_dir, data))
+    catalog = AGY_CATALOG if skill_dir == "antigravity-system" else CODEX_CATALOG
+    command = AGY_LIVE if skill_dir == "antigravity-system" else CODEX_LIVE
+    runner, calls = fake_runner({command: catalog})
+    probe, seen = recording_probe(("0.144.6", "0.172.0"))
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW, runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert profile.model_policy.version_check is None
+    assert result.model_source == "resolved"
+    assert result.warnings == ()
+    assert (result.cli_version, result.latest_cli_version) == (None, None)
+    assert seen == []
+    assert calls == [command]
+
+
+# --- probe_cli_versions and version parsing (untrusted output) ---------------------
+
+
+def codex_check() -> Any:
+    return mr.load_profile(
+        SKILLS_DIR / "codex-system" / "cli.json"
+    ).model_policy.version_check
+
+
+CODEX_VERSION = "codex --version"
+NPM_LATEST = "npm view @openai/codex version --tag=latest --json=false"
+
+
+@pytest.fixture
+def npm_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mr.shutil, "which", lambda name: f"/opt/fake/bin/{name}")
+
+
+def test_probe_cli_versions_with_both_commands_returns_both(npm_on_path: None) -> None:
+    # Arrange
+    runner, calls = fake_runner(
+        {CODEX_VERSION: "codex-cli 0.144.6\n", NPM_LATEST: "0.172.0\n"}
+    )
+
+    # Act
+    result = REAL_PROBE_CLI_VERSIONS(codex_check(), runner)
+
+    # Assert
+    assert result == ("0.144.6", "0.172.0")
+    assert calls == [CODEX_VERSION, NPM_LATEST]
+
+
+def test_probe_cli_versions_with_latest_tool_missing_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange
+    monkeypatch.setattr(
+        mr.shutil, "which", lambda name: None if name == "npm" else "/bin/" + name
+    )
+    runner, calls = fake_runner({CODEX_VERSION: "codex-cli 0.144.6\n"})
+
+    # Act
+    result = REAL_PROBE_CLI_VERSIONS(codex_check(), runner)
+
+    # Assert
+    assert result == (None, None)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        mr.CatalogError("codex --version exited 1"),
+        mr.CatalogError("codex --version timed out after 10s"),
+        mr.CliMissingError("codex not installed"),
+        "garbage",
+        "",
+    ],
+)
+def test_probe_cli_versions_with_installed_version_failure_skips_the_registry(
+    npm_on_path: None, failure: str | Exception
+) -> None:
+    # Arrange
+    runner, calls = fake_runner({CODEX_VERSION: failure, NPM_LATEST: "0.172.0\n"})
+
+    # Act
+    result = REAL_PROBE_CLI_VERSIONS(codex_check(), runner)
+
+    # Assert
+    assert result == (None, None)
+    assert calls == [CODEX_VERSION]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        mr.CatalogError("npm view @openai/codex version timed out after 15s"),
+        mr.CatalogError("npm view @openai/codex version exited 1"),
+        "npm ERR! code E404\n",
+        "<html>offline</html>",
+    ],
+)
+def test_probe_cli_versions_with_latest_version_failure_returns_installed_only(
+    npm_on_path: None, tmp_path: Path, failure: str | Exception
+) -> None:
+    # Arrange
+    runner, _ = fake_runner({CODEX_VERSION: "codex-cli 0.144.6\n", NPM_LATEST: failure})
+
+    # Act
+    installed, latest = REAL_PROBE_CLI_VERSIONS(codex_check(), runner)
+
+    # Assert
+    assert (installed, latest) == ("0.144.6", None)
+    assert mr.outdated_cli_warning(codex_profile(tmp_path), installed, latest) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("codex-cli 0.172.0\n", "0.172.0"),
+        ("0.172.0\n", "0.172.0"),
+        ("  v1.5.21  ", "1.5.21"),
+        ("codex-cli 0.173.0-alpha.2\n", "0.173.0"),
+        ("tool 1.2.3+build.7", "1.2.3"),
+        ("1.2.3-rc.1+build.7", "1.2.3"),
+        ("1.2", "1.2"),
+        ("", None),
+        ("garbage", None),
+        ("1", None),
+        ("0.1.0; rm -rf /", None),
+        ("$(id) 0.1.0", None),
+        ("0.1.0\n0.2.0\n", None),
+        ("\x1b[31m0.1.0\x1b[0m", None),
+        ("codex-cli 1234567.0.0", None),
+        ("1.2.3.4.5", None),
+        ("a" * 300 + " 1.2.3", None),
+        ("codex cli 1.2.3", None),
+    ],
+)
+def test_parse_cli_version_with_untrusted_output_is_strict(
+    text: str, expected: str | None
+) -> None:
+    # Act / Assert
+    assert mr.parse_cli_version(text) == expected
+
+
+# --- version_check profile validation ------------------------------------------------
+
+
+def test_load_profile_with_shipped_codex_profile_declares_the_version_check() -> None:
+    # Act
+    check = codex_check()
+
+    # Assert
+    assert check is not None
+    assert check.installed_command.argv == ("codex", "--version")
+    assert check.latest_command.argv == (
+        "npm",
+        "view",
+        "@openai/codex",
+        "version",
+        "--tag=latest",
+        "--json=false",
+    )
+    assert check.update_hint == "npm install -g @openai/codex@latest"
+    assert 1 <= check.installed_command.timeout_sec <= 30
+    assert 1 <= check.latest_command.timeout_sec <= 30
+
+
+def test_load_profile_with_shipped_antigravity_profile_has_no_version_check() -> None:
+    # Act
+    profile = mr.load_profile(SKILLS_DIR / "antigravity-system" / "cli.json")
+
+    # Assert
+    assert profile.model_policy.version_check is None
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "fragment"),
+    [
+        (("model_policy", "unknown"), 1, "'model_policy.unknown' is not a known key"),
+        (("model_policy", "version_check"), [], "'model_policy.version_check' must"),
+        (("model_policy", "version_check", "extra"), 1, "version_check.extra"),
+        (("model_policy", "version_check", "update_hint"), KeyError, "update_hint"),
+        (
+            ("model_policy", "version_check", "latest_command"),
+            KeyError,
+            "latest_command",
+        ),
+        (
+            ("model_policy", "version_check", "update_hint"),
+            "npm install -g @openai/codex@0.172.0",
+            "naming no version",
+        ),
+        (
+            ("model_policy", "version_check", "update_hint"),
+            "npm install\nrm -rf /",
+            "naming no version",
+        ),
+        (("model_policy", "version_check", "update_hint"), "", "update_hint"),
+        (
+            ("model_policy", "version_check", "installed_command", "argv"),
+            ["agy", "--version"],
+            "must start with the executable 'codex'",
+        ),
+        (
+            ("model_policy", "version_check", "installed_command", "argv"),
+            [],
+            "non-empty list",
+        ),
+        (
+            ("model_policy", "version_check", "installed_command", "argv"),
+            "codex --version",
+            "non-empty list",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "argv"),
+            ["npm", "view", "@openai/codex@1.2", "version"],
+            "items must match",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "argv"),
+            ["npm", "view", "$(id)", "version"],
+            "items must match",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "argv"),
+            ["npm", "view", "@../..", "version"],
+            "items must match",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "argv"),
+            ["/usr/bin/npm", "view"],
+            "argv[0] must match",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "argv"),
+            ["npm", 3],
+            "items must match",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "timeout_sec"),
+            31,
+            "between 1 and 30",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "timeout_sec"),
+            0,
+            "between 1 and 30",
+        ),
+        (
+            ("model_policy", "version_check", "installed_command", "timeout_sec"),
+            True,
+            "must be an integer",
+        ),
+        (
+            ("model_policy", "version_check", "installed_command", "timeout"),
+            5,
+            "installed_command.timeout' is not a known key",
+        ),
+        (
+            ("model_policy", "version_check", "latest_command", "argv"),
+            ["npm", "install", "-g", "@openai/codex"],
+            "'install' is refused",
+        ),
+        (
+            ("model_policy", "version_check", "installed_command", "argv"),
+            ["codex", "exec", "hi"],
+            "'exec' is refused",
+        ),
+        (
+            ("model_policy", "version_check", "installed_command", "argv"),
+            ["codex", "Update"],
+            "'Update' is refused",
+        ),
+        (
+            ("model_policy", "version_check", "update_hint"),
+            "npm install \ud800",
+            "printable text",
+        ),
+    ],
+)
+def test_load_profile_with_invalid_version_check_raises_naming_the_key(
+    tmp_path: Path, path: Sequence[str], value: object, fragment: str
+) -> None:
+    # Arrange
+    data = profile_data("codex-system")
+    _mutate(data, path, value)
+    target = write_profile(tmp_path, "codex-system", data)
+
+    # Act
+    with pytest.raises(mr.ProfileError) as excinfo:
+        mr.load_profile(target)
+
+    # Assert
+    assert target.as_posix() in str(excinfo.value)
+    assert fragment in str(excinfo.value)
+
+
+def test_check_profiles_with_invalid_version_check_exits_two(tmp_path: Path) -> None:
+    # Arrange
+    install_profile(tmp_path, "antigravity-system")
+    data = profile_data("codex-system")
+    data["model_policy"]["version_check"]["latest_command"]["timeout_sec"] = 999
+    write_profile(tmp_path, "codex-system", data)
+
+    # Act
+    code, payload = run_cli(tmp_path, "--check-profiles")
+
+    # Assert
+    assert code == 2
+    assert [p["cli"] for p in payload["profiles"]] == ["antigravity"]
+    assert "version_check.latest_command.timeout_sec" in payload["errors"][0]
+
+
+# --- CLI end to end: a fake codex and a fake npm on a private PATH -----------------
+
+
+def fake_versioned_env(
+    tmp_path: Path, installed: str, latest: str
+) -> tuple[dict[str, str], Path]:
+    """PATH with a fake codex (catalog + `--version`) and a fake npm; logs calls."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    catalog = FIXTURES / "codex_models.json"
+    tools = {
+        "codex": (
+            "if sys.argv[1:] == ['--version']:\n"
+            f"    print('codex-cli {installed}')\n"
+            "else:\n"
+            f"    sys.stdout.write(open({str(catalog)!r}).read())\n"
+        ),
+        "npm": f"print({latest!r})\n",
+    }
+    for name, body in tools.items():
+        script = bin_dir / name
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            f"with open({str(log)!r}, 'a') as h:\n"
+            f"    h.write({name!r} + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n" + body,
+            encoding="utf-8",
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return {**os.environ, "PATH": str(bin_dir)}, log
+
+
+def test_cli_with_outdated_fake_codex_warns_live_then_from_cache(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    install_profile(tmp_path, "codex-system")
+    env, log = fake_versioned_env(tmp_path, "0.144.6", "0.172.0")
+    now = "2026-12-02T10:00:00+00:00"
+
+    # Act
+    first_code, first = run_cli(tmp_path, "--cli", "codex", "--now", now, env=env)
+    second_code, second = run_cli(tmp_path, "--cli", "codex", "--now", now, env=env)
+
+    # Assert
+    assert (first_code, second_code) == (0, 0)
+    assert (first["catalog_source"], second["catalog_source"]) == ("live", "cache")
+    for payload in (first, second):
+        assert payload["model"] == "gpt-6.2-sol"
+        assert payload["warnings"] == [OUTDATED_WARNING]
+        assert payload["cli_version"] == "0.144.6"
+        assert payload["latest_cli_version"] == "0.172.0"
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "codex debug models",
+        "codex --version",
+        "npm view @openai/codex version --tag=latest --json=false",
+    ]
+
+
+def test_cli_with_current_fake_codex_does_not_warn(tmp_path: Path) -> None:
+    # Arrange
+    install_profile(tmp_path, "codex-system")
+    env, _ = fake_versioned_env(tmp_path, "0.172.0", "0.172.0")
+
+    # Act
+    code, payload = run_cli(tmp_path, "--cli", "codex", env=env)
+
+    # Assert
+    assert code == 0
+    assert payload["warnings"] == []
+    assert payload["cli_version"] == payload["latest_cli_version"] == "0.172.0"
+
+
+def test_cli_with_replaced_codex_executable_invalidates_the_cache(
+    tmp_path: Path,
+) -> None:
+    # Arrange: an outdated CLI is cached, then "upgraded" in place.
+    install_profile(tmp_path, "codex-system")
+    env, log = fake_versioned_env(tmp_path, "0.144.6", "0.172.0")
+    now = "2026-12-02T10:00:00+00:00"
+    run_cli(tmp_path, "--cli", "codex", "--now", now, env=env)
+    fake_versioned_env(tmp_path, "0.172.0", "0.172.0")
+
+    # Act
+    code, payload = run_cli(tmp_path, "--cli", "codex", "--now", now, env=env)
+
+    # Assert
+    assert code == 0
+    assert payload["catalog_source"] == "live"
+    assert payload["warnings"] == []
+    assert payload["cli_version"] == "0.172.0"
+    assert log.read_text(encoding="utf-8").splitlines().count("codex debug models") == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("boom"),
+        ValueError("bad"),
+        mr.CatalogError("x"),
+        subprocess.TimeoutExpired("x", 1),
+    ],
+)
+def test_resolve_model_with_raising_version_probe_still_resolves(
+    tmp_path: Path, error: Exception
+) -> None:
+    # Arrange
+    profile = codex_profile(tmp_path)
+    runner, _ = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+
+    def probe(_check: Any) -> tuple[str | None, str | None]:
+        raise error
+
+    # Act
+    result = mr.resolve_model(
+        profile, tmp_path, NOW, runner=runner, version_probe=probe
+    )
+
+    # Assert
+    assert result.model == "gpt-6.2-sol"
+    assert result.warnings == ()
+    assert _cache_record(tmp_path)["cli_version"] is None
+
+
+def test_load_catalog_with_executable_replaced_mid_fetch_records_unknown_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the identity flips while the version check runs.
+    profile = codex_profile(tmp_path)
+    runner, calls = fake_runner({CODEX_LIVE: CODEX_CATALOG})
+
+    def probe(_check: Any) -> tuple[str | None, str | None]:
+        monkeypatch.setattr(mr, "executable_identity", lambda _name: OTHER_IDENTITY)
+        return "0.172.0", "0.172.0"
+
+    # Act
+    first, _ = mr.load_catalog(
+        profile, tmp_path, NOW, runner=runner, version_probe=probe
+    )
+    record = _cache_record(tmp_path)
+    second, _ = mr.load_catalog(profile, tmp_path, NOW, runner=runner)
+
+    # Assert
+    assert first.cli_version is None
+    assert record["executable"]["size"] == FIXED_IDENTITY.size
+    assert record["cli_version"] is None
+    assert second.source == "live"
+    assert calls == [CODEX_LIVE, CODEX_LIVE]

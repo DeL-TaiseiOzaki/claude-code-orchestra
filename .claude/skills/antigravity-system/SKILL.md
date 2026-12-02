@@ -46,7 +46,10 @@ verification rules are the same as for any delegated run: root `AGENTS.md`.
 Models are never pinned. `.claude/skills/antigravity-system/cli.json` declares a
 version-free policy and `.claude/skills/_shared/model_resolver.py` resolves it
 to the newest catalog id (from `agy models`) on every call, with a cache under
-`.claude/logs/model-cache/antigravity.json`.
+`.claude/logs/model-cache/antigravity.json`. The cache is refetched when the `agy`
+executable changes (for example after `agy update`). There is no outdated-CLI
+warning: `agy` has no verified non-interactive latest-version query, so keep it
+current yourself.
 
 | Item | Value |
 |------|-------|

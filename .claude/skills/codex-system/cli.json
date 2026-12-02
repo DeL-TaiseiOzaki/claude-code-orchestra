@@ -16,7 +16,12 @@
       {"source": "bundled", "argv": ["codex", "debug", "models", "--bundled"], "timeout_sec": 10}
     ],
     "cache_ttl_sec": 43200,
-    "degraded_cache_ttl_sec": 600
+    "degraded_cache_ttl_sec": 600,
+    "version_check": {
+      "installed_command": {"argv": ["codex", "--version"], "timeout_sec": 5},
+      "latest_command": {"argv": ["npm", "view", "@openai/codex", "version", "--tag=latest", "--json=false"], "timeout_sec": 10},
+      "update_hint": "npm install -g @openai/codex@latest"
+    }
   },
   "codex": {
     "default_sandbox": "danger-full-access",

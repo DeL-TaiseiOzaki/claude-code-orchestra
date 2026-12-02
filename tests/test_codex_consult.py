@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -7,9 +8,11 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".claude" / "skills" / "_shared" / "codex_consult.py"
+RESOLVER = REPO_ROOT / ".claude" / "skills" / "_shared" / "model_resolver.py"
 PROFILE = REPO_ROOT / ".claude" / "skills" / "codex-system" / "cli.json"
 CATALOGS = REPO_ROOT / "tests" / "fixtures" / "catalogs"
 CATALOG = CATALOGS / "codex_models.json"
@@ -78,6 +81,39 @@ def seed_cache(
         ),
         encoding="utf-8",
     )
+
+
+def _resolver() -> ModuleType:
+    """The model_resolver module (shared with other test files if loaded)."""
+    loaded = sys.modules.get("model_resolver")
+    if loaded is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location("model_resolver", RESOLVER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["model_resolver"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def stamp_seeded_cache(root: Path, search_path: str) -> None:
+    """Record which codex a seeded cache belongs to, right before a run.
+
+    The resolver serves a cache record as fresh only when it was read from the
+    executable now on PATH. seed_cache runs before the fake codex exists, so
+    its record carries no identity yet; give it the one this run will see.
+    A record that already names an executable is left alone.
+    """
+    cache = root / ".claude" / "logs" / "model-cache" / "codex.json"
+    if not cache.is_file():
+        return
+    record = json.loads(cache.read_text(encoding="utf-8"))
+    if "executable" in record:
+        return
+    resolver = _resolver()
+    identity = resolver.executable_identity("codex", search_path)
+    record["executable"] = resolver.identity_to_json(identity)
+    cache.write_text(json.dumps(record), encoding="utf-8")
 
 
 def prepare(root: Path, fetched_at: datetime | None = None) -> None:
@@ -163,6 +199,7 @@ def run_codex_consult(
         env["PATH"] = str(empty_bin)
     elif path_prefix is not None:
         env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+    stamp_seeded_cache(tmp_path, env["PATH"])
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--project-root", str(tmp_path), *args],
         input=stdin_input,
