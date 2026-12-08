@@ -145,7 +145,6 @@ INSTRUCTION_FILES = (
 )
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
 def test_template_gitignore_hides_no_file_that_changes_what_claude_code_loads(
     tmp_path: Path,
 ) -> None:
