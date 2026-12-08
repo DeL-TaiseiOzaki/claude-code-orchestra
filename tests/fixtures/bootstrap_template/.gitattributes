@@ -1,0 +1,2 @@
+# Byte-exact copies of shipped root AGENTS.md / CLAUDE.md blobs; never normalize.
+*.blob -text
