@@ -3,14 +3,19 @@
 # scripts/update.sh — Claude Code Orchestra Template Updater
 #
 # Fetches the latest version of the claude-code-orchestra template and safely
-# updates local files. Template-owned content lives under `.claude/` plus root
-# `AGENTS.md`; mutable project context is preserved in `.claude/STATE.md` and
-# `.claude/docs/`.
+# updates local files. Template-owned content lives under `.claude/`; mutable
+# project context is preserved in `.claude/STATE.md` and `.claude/docs/`.
 #
 # Usage:
 #   ./scripts/update.sh            # Update to latest main
 #   ./scripts/update.sh v0.2.0     # Update to a specific tag/ref
 #   ./scripts/update.sh --yes      # Skip confirmation prompts
+#   ORCHESTRA_TEMPLATE_REPO=/path/to/template ./scripts/update.sh   # other source
+#
+# Root AGENTS.md belongs to the project once /start-project converts it: it is
+# replaced only while it is a version the template shipped. CLAUDE.md,
+# CLAUDE.local.md, and .claude/CLAUDE.md stop Claude Code from loading
+# AGENTS.md, so they are backed up, recorded in .claude/STATE.md, and removed.
 # ==============================================================================
 set -euo pipefail
 
@@ -22,9 +27,11 @@ LOCAL_VERSION_FILE=".claude/orchestra-version"
 TEMPLATE_BOUNDARY="@orchestra:template-boundary"
 REPO_BOUNDARY="@orchestra:repo-boundary"
 LEGACY_BOUNDARY="@orchestra:local-boundary"
-BOUNDARY_LINE="# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# Set to the fetched template once it is cloned (see fetch_template).
+TEMPLATE_SOURCE=""
+SCRIPT_LABEL="scripts/update.sh"
 
 # Directories/files to overwrite entirely from template
 SAFE_DIRS=(
@@ -35,8 +42,9 @@ SAFE_DIRS=(
 )
 # Files that no SAFE_DIR already covers. `.claude/rules/`, `.claude/skills/`,
 # above are replaced wholesale, so their contents must not be repeated here.
+# Root AGENTS.md is deliberately absent: reconcile_agents_md decides whether the
+# project's copy may be replaced.
 SAFE_FILES=(
-    "AGENTS.md"
     ".claude/docs/INDEX.md"
     ".claude/docs/change_main.md"
     ".claude/docs/CODEX_HANDOFF_PLAYBOOK.md"
@@ -246,6 +254,7 @@ fetch_template() {
     fi
 
     TEMPLATE_DIR="${TMPDIR_UPDATE}/template"
+    TEMPLATE_SOURCE="${TEMPLATE_DIR}"
 
     # Read new VERSION
     if [[ -f "${TEMPLATE_DIR}/VERSION" ]]; then
@@ -566,6 +575,7 @@ migrate_legacy_native_data() {
 
         if [[ -z "${backup_root}" ]]; then
             backup_root="${PROJECT_ROOT}/.orchestra-backup-native-migration-$(date +%Y%m%d%H%M%S)-$$"
+            make_ignored_backup_dir "${backup_root}"
         fi
         mkdir -p "${backup_root}/.agents" "${canonical}"
         cp -a -- "${legacy}" "${backup_root}/.agents/${name}"
@@ -586,6 +596,7 @@ migrate_legacy_native_data() {
         else
             if [[ -z "${backup_root}" ]]; then
                 backup_root="${PROJECT_ROOT}/.orchestra-backup-native-migration-$(date +%Y%m%d%H%M%S)-$$"
+                make_ignored_backup_dir "${backup_root}"
             fi
             mkdir -p "${backup_root}/.agents"
             cp -a -- "${legacy_state}" "${backup_root}/.agents/STATE.md"
@@ -741,10 +752,9 @@ sync_safe_files() {
 # Phase 4: Legacy state migration
 # =============================================================================
 #
-# Current releases keep AGENTS.md immutable and store mutable context in
-# .claude/STATE.md. Boundary helpers remain only to migrate older 2/3-zone
-# AGENTS.md or CLAUDE.md files before AGENTS.md is overwritten and CLAUDE.md is
-# moved aside.
+# Mutable context lives in .claude/STATE.md. Boundary helpers remain only to
+# migrate older 2/3-zone AGENTS.md or CLAUDE.md files before
+# retire_instruction_shadow_files and reconcile_agents_md back them up.
 
 # Strip leading blank or ━ separator lines from stdin
 _strip_leading_frame() {
@@ -765,13 +775,6 @@ _strip_trailing_frame() {
         while (last > 0 && (buf[last] ~ /^[[:space:]]*$/ || buf[last] ~ /^# ━/)) last--
         for (i = 1; i <= last; i++) print buf[i]
     }'
-}
-
-# Print content above the first line matching the given marker, with trailing frame stripped
-_extract_zone_above() {
-    local file="$1"
-    local marker="$2"
-    awk -v m="${marker}" 'index($0, m) { exit } { print }' "${file}" | _strip_trailing_frame
 }
 
 # Print content between marker1 and marker2, with surrounding frames stripped
@@ -808,14 +811,6 @@ _detect_format() {
     else
         echo "none"
     fi
-}
-
-# Emit a boundary block (3 lines: ━, marker, ━) to stdout
-_emit_boundary_block() {
-    local marker="$1"
-    echo "${BOUNDARY_LINE}"
-    echo "# ${marker}"
-    echo "${BOUNDARY_LINE}"
 }
 
 migrate_legacy_agent_state() {
@@ -868,45 +863,404 @@ migrate_legacy_agent_state() {
     warn "Migrated legacy agent state from ${label} to .claude/STATE.md."
 }
 
-# Pre-2.0 installations shipped CLAUDE.md as a symlink to AGENTS.md. AGENTS.md
-# is the only root contract now, so the link is simply removed: it carries no
-# content of its own.
-retire_claude_symlink() {
-    header "Retiring Legacy CLAUDE.md Symlink"
+# --- Bootstrap files: shared verbatim by scripts/install.sh and scripts/update.sh
+#
+# Claude Code skips the root AGENTS.md while CLAUDE.md, CLAUDE.local.md, or
+# .claude/CLAUDE.md exists in the project or a parent directory. Each such file
+# is backed up to .orchestra-backup-instructions-<timestamp>-<pid>/, recorded
+# under PENDING_MERGE_HEADING in .claude/STATE.md (so /start-project can offer
+# to merge it into AGENTS.md), and only then removed. A root file that only
+# imports "@AGENTS.md" is the documented manual fallback and is kept.
+#
+# Callers set PROJECT_ROOT (the project), TEMPLATE_SOURCE (the template tree
+# that holds the skeleton AGENTS.md and the manifest), and SCRIPT_LABEL (the
+# name written into STATE.md entries). The manifest lists every AGENTS.md and
+# CLAUDE.md blob a template version shipped; it tells an unmodified template
+# copy from project content and is never installed into a project.
+INSTRUCTION_SHADOW_FILES=(
+    "CLAUDE.md"
+    "CLAUDE.local.md"
+    ".claude/CLAUDE.md"
+)
+BOOTSTRAP_MANIFEST_RELATIVE="scripts/bootstrap-template-blobs.txt"
+PENDING_MERGE_HEADING="## Pending Instruction Merge"
+PENDING_MERGE_NOTE="<!-- Backups of replaced instruction files. /start-project offers to merge each into AGENTS.md, then removes this section. -->"
+REVIEW_LABEL="project instructions, review for merge into AGENTS.md"
+INSTRUCTION_BACKUP_ROOT=""
+LAST_BACKUP=""
+PENDING_MERGE_ENTRIES=()
 
-    local link="${PROJECT_ROOT}/CLAUDE.md"
-    if [[ ! -L "${link}" ]]; then
-        info "No legacy CLAUDE.md symlink"
-        return 0
-    fi
-    rm -f -- "${link}"
-    UPDATED_FILES+=("REMOVED: CLAUDE.md (legacy symlink to AGENTS.md)")
+# Return 0 when the regular file only imports the root AGENTS.md: its one line,
+# blank lines and one-line HTML comments aside, is "@AGENTS.md" or
+# "@./AGENTS.md" (start-project/write_agents_md.py applies the same rule).
+# Imports resolve relative to the importing file, so .claude/CLAUDE.md is
+# never such a file.
+is_agents_shim() {
+    local file="$1" relative="$2"
+    [[ -f "${file}" && ! -L "${file}" && "${relative}" != */* ]] || return 1
+    awk '
+        {
+            line = $0
+            gsub(/^[ \t\r\v\f]+|[ \t\r\v\f]+$/, "", line)
+            if (line == "" || line ~ /^<!--.*-->$/) next
+            if (line != "@AGENTS.md" && line != "@./AGENTS.md") { other = 1; exit }
+            imports++
+        }
+        END { exit (!other && imports == 1 ? 0 : 1) }' "${file}"
 }
 
-# Claude Code reads the root AGENTS.md only when no CLAUDE.md, .claude/CLAUDE.md
-# or CLAUDE.local.md is found in the working directory or above. Earlier template
-# versions installed a CLAUDE.md, which would now load instead of AGENTS.md, so
-# the file is moved aside — never deleted. migrate_legacy_agent_state has already
-# copied any project-specific zones into .claude/STATE.md.
-retire_root_claude_md() {
-    header "Retiring Legacy CLAUDE.md"
+# Return 0 when the manifest lists the blob for the path.
+manifest_lists() {
+    local manifest="${TEMPLATE_SOURCE}/${BOOTSTRAP_MANIFEST_RELATIVE}"
+    [[ -f "${manifest}" ]] || return 1
+    awk -v wanted="$1"$'\t'"$2" '
+        { sub(/\r$/, "") }
+        $0 == wanted { found = 1 }
+        END { exit (found ? 0 : 1) }' "${manifest}"
+}
 
-    local existing="${PROJECT_ROOT}/CLAUDE.md"
-    if [[ ! -f "${existing}" || -L "${existing}" ]]; then
-        info "No root CLAUDE.md to retire"
+# Return 0 when the regular file is byte-identical to a listed blob. Content is
+# hashed without the project's filters, so no filter can make a file match.
+is_bootstrap_blob() {
+    local relative="$1" file="$2" sha
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    sha="$(git hash-object --no-filters -- "${file}" 2>/dev/null)" || return 1
+    manifest_lists "${relative}" "${sha}"
+}
+
+# Return 0 when the root AGENTS.md was converted by /start-project (or is a
+# hand-edited skeleton): it carries both Orchestra sections. CRLF line endings
+# are tolerated, as start-project/write_agents_md.py tolerates them.
+is_converted_agents_md() {
+    awk '
+        { sub(/\r$/, "") }
+        $0 == "## Agent Roles" { roles = 1 }
+        $0 == "## Orchestra References" { references = 1 }
+        END { exit (roles && references ? 0 : 1) }' "$1"
+}
+
+# Refuse a path that is absolute, contains "..", has a symlinked parent, or
+# resolves outside the project. The last component is not resolved: a
+# symlinked instruction file is itself the entry, and its target is never
+# followed.
+safe_bootstrap_path() {
+    local path="$1" root current component resolved
+    local -a components
+    root="$(cd "${PROJECT_ROOT}" && pwd -P)"
+    if [[ -z "${path}" || "${path}" == /* || "${path}" == *".."* ]]; then
+        error "Refusing unsafe bootstrap path: '${path}'"
+        return 1
+    fi
+    current="${PROJECT_ROOT}"
+    IFS='/' read -r -a components <<< "$(dirname "${path}")"
+    for component in "${components[@]}"; do
+        [[ "${component}" == "." || -z "${component}" ]] && continue
+        current="${current}/${component}"
+        if [[ -L "${current}" ]]; then
+            error "Refusing ${path}: a parent directory is a symlink."
+            return 1
+        fi
+    done
+    resolved="$(realpath -m -- "$(dirname "${PROJECT_ROOT}/${path}")")/$(basename "${path}")"
+    if [[ "${resolved}" != "${root}/"* ]]; then
+        error "Refusing ${path}: it resolves outside the project (${resolved})."
+        return 1
+    fi
+}
+
+# Create a backup directory that git ignores by itself: a backup may hold an
+# instruction file that was never committed (an ignored CLAUDE.local.md), and
+# the project's .gitignore may lack the .orchestra-backup-*/ entry.
+make_ignored_backup_dir() {
+    mkdir -p -- "$1"
+    [[ -e "$1/.gitignore" ]] || printf '*\n' > "$1/.gitignore"
+}
+
+ensure_instruction_backup_root() {
+    if [[ -z "${INSTRUCTION_BACKUP_ROOT}" ]]; then
+        INSTRUCTION_BACKUP_ROOT="${PROJECT_ROOT}/.orchestra-backup-instructions-$(date +%Y%m%d%H%M%S)-$$"
+    fi
+    make_ignored_backup_dir "${INSTRUCTION_BACKUP_ROOT}"
+}
+
+# Copy one project file into the backup directory and set LAST_BACKUP to the
+# copy's path relative to the project. A symlink is copied as the link itself.
+backup_bootstrap_file() {
+    local path="$1" source="${PROJECT_ROOT}/$1" destination
+    ensure_instruction_backup_root
+    destination="${INSTRUCTION_BACKUP_ROOT}/${path}"
+    mkdir -p -- "$(dirname "${destination}")"
+    if [[ -L "${source}" ]]; then
+        cp -P -- "${source}" "${destination}"
+    else
+        cp -p -- "${source}" "${destination}"
+    fi
+    LAST_BACKUP="${destination#"${PROJECT_ROOT}/"}"
+}
+
+# Remove a backed-up file and stage its removal when it is tracked. When git
+# refuses (staged content that differs from both HEAD and the file), the
+# staged copy stays in the index and only the file is removed.
+remove_bootstrap_file() {
+    local path="$1"
+    if git -C "${PROJECT_ROOT}" --literal-pathspecs ls-files --error-unmatch -- "${path}" &>/dev/null; then
+        git -C "${PROJECT_ROOT}" --literal-pathspecs rm -q --cached -- "${path}" &>/dev/null \
+            || warn "Could not stage the removal of ${path}; its staged content stays in the index."
+    fi
+    rm -f -- "${PROJECT_ROOT:?}/${path}"
+}
+
+# Return 0 when .claude/STATE.md already contains the text.
+state_mentions() {
+    grep -Fq -- "$1" "${PROJECT_ROOT}/.claude/STATE.md" 2>/dev/null
+}
+
+# Append one entry to PENDING_MERGE_HEADING in .claude/STATE.md, creating the
+# section at the end of the file when it is absent. Each entry is written
+# before the file it describes is removed.
+add_pending_merge_entry() {
+    local state="${PROJECT_ROOT}/.claude/STATE.md"
+    PENDING_MERGE_ENTRIES+=("$1")
+    PENDING_ENTRY="- $1" PENDING_HEADING="${PENDING_MERGE_HEADING}" \
+        PENDING_NOTE="${PENDING_MERGE_NOTE}" awk '
+        {
+            line[NR] = $0
+            bare = $0
+            sub(/\r$/, "", bare)
+            if (!start && bare == ENVIRON["PENDING_HEADING"]) start = NR
+            else if (start && !stop && bare ~ /^##? /) stop = NR
+        }
+        END {
+            if (!start) {
+                for (i = 1; i <= NR; i++) print line[i]
+                if (NR > 0 && line[NR] != "") print ""
+                print ENVIRON["PENDING_HEADING"]
+                print ""
+                print ENVIRON["PENDING_NOTE"]
+                print ""
+                print ENVIRON["PENDING_ENTRY"]
+                exit
+            }
+            last = (stop ? stop : NR + 1) - 1
+            while (last > start && line[last] ~ /^[ \t\r]*$/) last--
+            for (i = 1; i <= last; i++) print line[i]
+            if (last == start) print ""
+            print ENVIRON["PENDING_ENTRY"]
+            for (i = last + 1; i <= NR; i++) print line[i]
+        }' "${state}" > "${state}.tmp.$$"
+    mv -f -- "${state}.tmp.$$" "${state}"
+}
+
+# Print a link target on one line, for a STATE.md entry.
+link_target() {
+    local target
+    target="$(readlink -- "$1")"
+    printf '%s' "${target//[$'\t\r\n']/ }"
+}
+
+# How a backed-up instruction file is labelled for /start-project.
+shadow_file_label() {
+    local path="$1" file="${PROJECT_ROOT}/$1"
+    if [[ -L "${file}" && ! -e "${file}" ]]; then
+        echo "dangling symlink to $(link_target "${file}")"
+    elif [[ -L "${file}" && "$(realpath -- "${file}")" == "$(realpath -m -- "${PROJECT_ROOT}/AGENTS.md")" ]]; then
+        echo "legacy symlink to AGENTS.md, no merge needed"
+    elif [[ -L "${file}" ]]; then
+        echo "symlink to $(link_target "${file}"); ${REVIEW_LABEL}"
+    elif is_bootstrap_blob "${path}" "${file}"; then
+        echo "template copy, no merge needed"
+    else
+        echo "${REVIEW_LABEL}"
+    fi
+}
+
+retire_instruction_shadow_files() {
+    local path file label
+    for path in "${INSTRUCTION_SHADOW_FILES[@]}"; do
+        file="${PROJECT_ROOT}/${path}"
+        [[ -e "${file}" || -L "${file}" ]] || continue
+        safe_bootstrap_path "${path}" || continue
+        if [[ ! -L "${file}" && ! -f "${file}" ]]; then
+            warn "Skipped ${path}: it is not a regular file or a symlink."
+            continue
+        fi
+        if is_agents_shim "${file}" "${path}"; then
+            info "Kept ${path}: it only imports @AGENTS.md"
+            continue
+        fi
+        label="$(shadow_file_label "${path}")"
+        backup_bootstrap_file "${path}"
+        add_pending_merge_entry "\`${path}\` backed up to \`${LAST_BACKUP}\` and removed by ${SCRIPT_LABEL} (${label})"
+        remove_bootstrap_file "${path}"
+        warn "Backed up ${path} to ${LAST_BACKUP} and removed it: Claude Code skips AGENTS.md while it exists (${label})."
+    done
+}
+
+# Earlier releases moved CLAUDE.md aside to CLAUDE.md.pre-agents-md.bak*. Each
+# such file is recorded once, while STATE.md does not name it yet, and is left
+# where it is.
+record_earlier_claude_md_backups() {
+    local file name label
+    for file in "${PROJECT_ROOT}"/CLAUDE.md.pre-agents-md.bak*; do
+        [[ -e "${file}" || -L "${file}" ]] || continue
+        name="$(basename -- "${file}")"
+        state_mentions "\`${name}\`" && continue
+        if is_bootstrap_blob "CLAUDE.md" "${file}"; then
+            label="template copy, no merge needed"
+        else
+            label="${REVIEW_LABEL}"
+        fi
+        add_pending_merge_entry "\`${name}\` was moved aside by an earlier install or update and is left in place (${label}); delete it once reviewed"
+        warn "Recorded ${name} under '${PENDING_MERGE_HEADING}' in .claude/STATE.md (${label})."
+    done
+}
+
+# Instruction files in a parent directory also make Claude Code skip
+# AGENTS.md. They are outside the project, so they are only reported.
+warn_ancestor_shadowing() {
+    local dir name file user_memory="${HOME:-/nonexistent}/.claude/CLAUDE.md"
+    dir="$(dirname "$(cd "${PROJECT_ROOT}" && pwd -P)")"
+    while :; do
+        for name in "${INSTRUCTION_SHADOW_FILES[@]}"; do
+            file="${dir%/}/${name}"
+            [[ "${file}" == "${user_memory}" ]] && continue
+            if [[ -f "${file}" ]] && ! is_agents_shim "${file}" "${name}"; then
+                warn "${file} (a parent directory) makes Claude Code skip AGENTS.md here."
+            fi
+        done
+        [[ "${dir}" == "/" ]] && break
+        dir="$(dirname "${dir}")"
+    done
+}
+
+# Write the template skeleton to the root AGENTS.md through a rename, so a
+# symlink there is replaced, never written through.
+install_skeleton() {
+    local temporary="${PROJECT_ROOT}/.AGENTS.md.tmp.$$"
+    cp -f -- "${TEMPLATE_SOURCE}/AGENTS.md" "${temporary}"
+    mv -f -- "${temporary}" "${PROJECT_ROOT}/AGENTS.md"
+}
+# --- End of the shared bootstrap functions
+
+retire_shadowing_instruction_files() {
+    header "Retiring Files That Shadow AGENTS.md"
+
+    local recorded=${#PENDING_MERGE_ENTRIES[@]}
+    retire_instruction_shadow_files
+    record_earlier_claude_md_backups
+    if [[ ${#PENDING_MERGE_ENTRIES[@]} -eq ${recorded} ]]; then
+        info "No CLAUDE.md, CLAUDE.local.md, or .claude/CLAUDE.md to retire."
+    fi
+}
+
+# How reconcile_agents_md found the root AGENTS.md; save_committed_agents_md
+# reads it.
+AGENTS_MD_FOUND=""
+
+# Root AGENTS.md is project-owned once /start-project converts it. Cases, in
+# order: missing -> install the skeleton; symlink -> back up, replace, record;
+# the current skeleton -> keep; a shipped template version -> replace without a
+# backup; converted -> keep (whatever text it quotes); a legacy zoned file, as
+# _detect_format reads it (its zones were already migrated) -> back up,
+# replace, record; anything else is a customized contract -> keep, warn, and
+# record once so /start-project can adopt it.
+reconcile_agents_md() {
+    header "Reconciling Root AGENTS.md"
+
+    local destination="${PROJECT_ROOT}/AGENTS.md" link
+    if [[ ! -f "${TEMPLATE_SOURCE}/AGENTS.md" ]]; then
+        warn "Template does not contain AGENTS.md, skipping."
         return 0
     fi
+    safe_bootstrap_path "AGENTS.md" || return 0
 
-    local backup="${existing}.pre-agents-md.bak"
-    if [[ -e "${backup}" || -L "${backup}" ]]; then
-        backup="${backup}.$(date +%Y%m%d%H%M%S)-$$"
+    if [[ ! -e "${destination}" && ! -L "${destination}" ]]; then
+        AGENTS_MD_FOUND="missing"
+        install_skeleton
+        UPDATED_FILES+=("AGENTS.md (skeleton)")
+        info "Installed the AGENTS.md skeleton; run /start-project to convert it."
+    elif [[ -L "${destination}" ]]; then
+        AGENTS_MD_FOUND="symlink"
+        link="$(link_target "${destination}")"
+        backup_bootstrap_file "AGENTS.md"
+        add_pending_merge_entry "\`AGENTS.md\` (a symlink to ${link}) backed up to \`${LAST_BACKUP}\` and replaced by the skeleton by ${SCRIPT_LABEL} (${REVIEW_LABEL})"
+        install_skeleton
+        UPDATED_FILES+=("AGENTS.md (skeleton; the symlink was backed up)")
+        warn "Backed up the AGENTS.md symlink to ${LAST_BACKUP} and installed the skeleton."
+    elif [[ ! -f "${destination}" ]]; then
+        AGENTS_MD_FOUND="other"
+        _keep_legacy_path "AGENTS.md" "it is not a regular file"
+    elif cmp -s "${TEMPLATE_SOURCE}/AGENTS.md" "${destination}"; then
+        AGENTS_MD_FOUND="skeleton"
+        info "AGENTS.md matches the current skeleton; run /start-project to convert it."
+    elif is_bootstrap_blob "AGENTS.md" "${destination}"; then
+        AGENTS_MD_FOUND="shipped"
+        install_skeleton
+        UPDATED_FILES+=("AGENTS.md (skeleton)")
+        info "AGENTS.md was a shipped template version; replaced it with the skeleton (run /start-project to convert it)."
+    elif is_converted_agents_md "${destination}"; then
+        AGENTS_MD_FOUND="converted"
+        info "Preserved project-owned AGENTS.md; template updates never rewrite it."
+    elif [[ "$(_detect_format "${destination}")" != "none" ]]; then
+        AGENTS_MD_FOUND="zoned"
+        backup_bootstrap_file "AGENTS.md"
+        add_pending_merge_entry "\`AGENTS.md\` (legacy zoned format; its zones were migrated into this file) backed up to \`${LAST_BACKUP}\` and replaced by the skeleton by ${SCRIPT_LABEL} (${REVIEW_LABEL})"
+        install_skeleton
+        UPDATED_FILES+=("AGENTS.md (skeleton; the zoned file was backed up)")
+        warn "Backed up legacy zoned AGENTS.md to ${LAST_BACKUP} and installed the skeleton."
+    else
+        AGENTS_MD_FOUND="unrecognized"
+        _keep_legacy_path "AGENTS.md" "it is not a shipped template version and has no Orchestra sections; adopt the skeleton with /start-project (write_agents_md.py --adopt-unrecognized)"
+        if ! state_mentions "\`AGENTS.md\` is not a shipped template version"; then
+            add_pending_merge_entry "\`AGENTS.md\` is not a shipped template version and has no Orchestra sections; kept. Adopt the skeleton with /start-project (\`write_agents_md.py --adopt-unrecognized\`)."
+        fi
     fi
-    mv -f "${existing}" "${backup}"
-    UPDATED_FILES+=("MOVED: CLAUDE.md -> $(basename "${backup}")")
-    warn "Moved CLAUDE.md to $(basename "${backup}")."
-    warn "Claude Code loads CLAUDE.md instead of AGENTS.md when both exist, so leaving"
-    warn "a CLAUDE.md in the repository silently disables the Orchestra contract."
-    warn "Any project instructions it held are in .claude/STATE.md; delete the backup once reviewed."
+    save_committed_agents_md
+}
+
+# Updaters before this release overwrote AGENTS.md without a backup, and only
+# then asked for a second run (and to commit). When the working tree holds
+# template content, walk the last COMMITTED_AGENTS_MD_DEPTH committed versions
+# past shipped versions and the skeleton; the first other version decides. A
+# legacy zoned file ends the walk (the migration already moved its zones, and
+# anything older predates it); any other is the project's own text: save it
+# and record it once.
+COMMITTED_AGENTS_MD_DEPTH=10
+newest_committed_project_agents_md() {
+    local commit entry mode type sha skeleton_sha
+    skeleton_sha="$(git hash-object --no-filters -- "${TEMPLATE_SOURCE}/AGENTS.md")"
+    while read -r commit; do
+        entry="$(git -C "${PROJECT_ROOT}" ls-tree "${commit}" -- AGENTS.md 2>/dev/null)" || continue
+        [[ -n "${entry}" ]] || continue
+        read -r mode type sha _ <<< "${entry}"
+        [[ "${type}" == "blob" && ( "${mode}" == "100644" || "${mode}" == "100755" ) ]] || continue
+        [[ "${sha}" != "${skeleton_sha}" ]] || continue
+        manifest_lists "AGENTS.md" "${sha}" && continue
+        # A substitution, not a pipe: under pipefail an early-exiting grep -q
+        # could fail the pipeline and let a zoned blob through.
+        [[ "$(git -C "${PROJECT_ROOT}" cat-file blob "${sha}")" == *"@orchestra:"* ]] && return 1
+        printf '%s %s\n' "${commit}" "${sha}"
+        return 0
+    done < <(git -C "${PROJECT_ROOT}" log -n "${COMMITTED_AGENTS_MD_DEPTH}" --format=%H -- AGENTS.md 2>/dev/null)
+    return 1
+}
+
+save_committed_agents_md() {
+    case "${AGENTS_MD_FOUND}" in
+        skeleton|shipped) ;;
+        *) return 0 ;;
+    esac
+    local found commit sha saved
+    found="$(newest_committed_project_agents_md)" || return 0
+    read -r commit sha <<< "${found}"
+    state_mentions "${sha}" && return 0
+
+    ensure_instruction_backup_root
+    saved="${INSTRUCTION_BACKUP_ROOT}/AGENTS.md.committed"
+    git -C "${PROJECT_ROOT}" cat-file blob "${sha}" > "${saved}"
+    saved="${saved#"${PROJECT_ROOT}/"}"
+    add_pending_merge_entry "committed \`AGENTS.md\` (blob \`${sha}\`, commit \`${commit:0:12}\`) differed from every shipped version; saved to \`${saved}\` by ${SCRIPT_LABEL} (${REVIEW_LABEL})"
+    warn "A committed AGENTS.md differed from every shipped version; saved it to ${saved}."
 }
 
 # =============================================================================
@@ -1053,6 +1407,15 @@ print_summary() {
         echo ""
     fi
 
+    warn_ancestor_shadowing
+    if [[ ${#PENDING_MERGE_ENTRIES[@]} -gt 0 ]]; then
+        warn "Recorded under '${PENDING_MERGE_HEADING}' in .claude/STATE.md (run /start-project to merge them):"
+        for item in "${PENDING_MERGE_ENTRIES[@]}"; do
+            echo "  ${YELLOW}!${RESET} ${item}"
+        done
+        echo ""
+    fi
+
     if [[ "${SELF_UPDATED}" == "true" ]]; then
         warn "scripts/update.sh itself was updated during this run."
         warn "Run ${BOLD}./scripts/update.sh${RESET} once more to sync targets added in the new version (e.g. new template directories)."
@@ -1076,10 +1439,10 @@ main() {
     migrate_legacy_native_data
     cleanup_legacy_template_files
     migrate_legacy_agent_state
-    retire_claude_symlink
-    retire_root_claude_md
+    retire_shadowing_instruction_files
     sync_safe_dirs
     sync_safe_files
+    reconcile_agents_md
     migrate_native_settings_paths
     check_settings_files
     update_version

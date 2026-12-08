@@ -1,4 +1,4 @@
-"""Pin the reduced contract of init/detect_stack.py.
+"""Pin the reduced contract of start-project/detect_stack.py.
 
 This script had no tests, which is how it acquired the two defects that made it
 the audit's counter-example to "script everything": ``if "ty" in text`` turned a
@@ -22,8 +22,17 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / ".claude" / "skills" / "init" / "detect_stack.py"
+SCRIPT = REPO_ROOT / ".claude" / "skills" / "start-project" / "detect_stack.py"
 CLI_CONTRACT_HEADING = "## Cross-CLI Subagent Invocation"
+CLI_CONTRACT = Path(".claude") / "rules" / "cli-contract.md"
+SKELETON_AGENTS_MD = (
+    "# Project — Agent Instructions\n\n## Project\n\n"
+    "_Not initialized — run `/start-project` to convert this file._\n\n"
+    "## Commands\n\nx\n\n## Conventions\n\nx\n\n"
+    "## Agent Roles\n\nexecutor_contract.md ORCHESTRA_ROLE\n\n"
+    "## Orchestra References\n\n.claude/rules/orchestration.md\n"
+)
+TOML_WARNING = "TOML parsing needs Python 3.11+ or the tomli package"
 
 
 def run(root: Path, *extra: str) -> tuple[int, dict, str]:
@@ -38,23 +47,30 @@ def run(root: Path, *extra: str) -> tuple[int, dict, str]:
     return result.returncode, payload, result.stderr
 
 
-@pytest.fixture
-def project(tmp_path: Path) -> Path:
-    """A fixture repository with a complete, valid agent bootstrap.
+def make_project(root: Path) -> Path:
+    """Lay out a complete, valid agent bootstrap under *root*.
 
     Mirrors what ``scripts/check.sh`` verifies: the root ``AGENTS.md``
-    contract (including its CLI-subagent heading), shared state, and both native runtime
-    directories. No ``CLAUDE.md`` exists, because one would shadow AGENTS.md.
+    skeleton, shared state, the CLI-subagent contract in
+    ``.claude/rules/cli-contract.md``, and both native runtime directories. No
+    ``CLAUDE.md`` exists, because one would shadow AGENTS.md.
     """
-    (tmp_path / "AGENTS.md").write_text(
-        f"# AGENTS\n\n{CLI_CONTRACT_HEADING}\n", encoding="utf-8"
-    )
-    state = tmp_path / ".claude" / "STATE.md"
+    (root / "AGENTS.md").write_text(SKELETON_AGENTS_MD, encoding="utf-8")
+    state = root / ".claude" / "STATE.md"
     state.parent.mkdir(parents=True)
     state.write_text("# Agent State\n\n## Repository Identity\n", encoding="utf-8")
+    contract = root / CLI_CONTRACT
+    contract.parent.mkdir(parents=True)
+    contract.write_text(f"# CLI Contract\n\n{CLI_CONTRACT_HEADING}\n", encoding="utf-8")
     for name in ("agents", "skills"):
-        (tmp_path / ".claude" / name).mkdir()
-    return tmp_path
+        (root / ".claude" / name).mkdir()
+    return root
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A fixture repository with a complete, valid agent bootstrap."""
+    return make_project(tmp_path)
 
 
 def find_evidence(payload: dict, category: str, **match: str) -> list[dict]:
@@ -119,6 +135,35 @@ def test_malformed_toml_is_a_warning_not_a_crash(project: Path) -> None:
     assert [w for w in payload["warnings"] if w["manifest"] == "pyproject.toml"]
 
 
+def test_toml_degrades_without_tomllib(project: Path) -> None:
+    """Python 3.10 has no ``tomllib``; without ``tomli`` the manifest becomes a
+    named warning and the run still exits 0 with JSON, never an import
+    traceback. Both modules are blocked before the script runs."""
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n\n[tool.ruff]\n', encoding="utf-8"
+    )
+    blocked_run = (
+        "import runpy, sys\n"
+        "sys.modules['tomllib'] = None\n"
+        "sys.modules['tomli'] = None\n"
+        f"sys.argv = [{str(SCRIPT)!r}, '--project-root', {str(project)!r}]\n"
+        f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", blocked_run],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert {"manifest": "pyproject.toml", "error": TOML_WARNING} in payload["warnings"]
+    assert payload["evidence"]["parsed_manifests"] == []
+    assert payload["evidence"]["tools"] == []
+
+
 def test_malformed_package_json_is_a_warning_not_a_crash(project: Path) -> None:
     (project / "package.json").write_text("{not json", encoding="utf-8")
     code, payload, stderr = run(project)
@@ -131,7 +176,7 @@ def test_malformed_package_json_is_a_warning_not_a_crash(project: Path) -> None:
 
 def test_no_commands_are_inferred(project: Path) -> None:
     """The script reports evidence and never a command line. ``commands`` was
-    the field ``init/SKILL.md`` told the agent to copy into DESIGN.md."""
+    the field the project-setup skill told the agent to copy into DESIGN.md."""
     (project / "pyproject.toml").write_text(
         '[project]\nname = "demo"\n\n[tool.ruff]\nline-length = 88\n',
         encoding="utf-8",
@@ -290,8 +335,8 @@ def test_complete_bootstrap_is_ok(project: Path) -> None:
 
 def test_missing_skills_directory_fails_the_bootstrap(project: Path) -> None:
     """A missing ``.claude/skills`` disables all native skill auto-discovery,
-    yet detect_stack.py used to report ``agent_bootstrap`` all-true and /init
-    reported success."""
+    yet detect_stack.py used to report ``agent_bootstrap`` all-true and the
+    setup skill reported success."""
     (project / ".claude" / "skills").rmdir()
     code, payload, stderr = run(project)
     assert code == 2, stderr
@@ -344,11 +389,219 @@ def test_a_nested_claude_md_fails_the_bootstrap(project: Path) -> None:
     assert payload["agent_bootstrap"]["no_claude_md_shadow"] is False
 
 
-def test_missing_cli_subagent_contract_fails_the_bootstrap(project: Path) -> None:
-    agents_md = project / "AGENTS.md"
-    agents_md.write_text(
-        agents_md.read_text(encoding="utf-8").replace(CLI_CONTRACT_HEADING + "\n", ""),
+def test_complete_bootstrap_reports_the_skeleton_state(project: Path) -> None:
+    code, payload, _ = run(project)
+    assert code == 0
+    assert payload["agents_md_state"] == "skeleton"
+    assert payload["instruction_shadowing"] == {"owned": [], "shim": [], "ancestor": []}
+    assert payload["bootstrap_warnings"] == []
+    assert "claude_md" not in payload["agent_bootstrap"]
+
+
+def test_converted_agents_md_is_reported_as_converted(project: Path) -> None:
+    agents = project / "AGENTS.md"
+    agents.write_text(
+        agents.read_text(encoding="utf-8").replace(
+            "_Not initialized — run `/start-project` to convert this file._",
+            "Acme API serves invoices.",
+        ),
         encoding="utf-8",
+    )
+    code, payload, _ = run(project)
+    assert code == 0
+    assert payload["agents_md_state"] == "converted"
+
+
+def test_agents_md_without_orchestra_sections_is_unrecognized(project: Path) -> None:
+    (project / "AGENTS.md").write_text("# Mine\n\nhand-written\n", encoding="utf-8")
+    code, payload, _ = run(project)
+    assert code == 0
+    assert payload["agents_md_state"] == "unrecognized"
+
+
+def test_missing_agents_md_fails_the_bootstrap(project: Path) -> None:
+    (project / "AGENTS.md").unlink()
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["agent_bootstrap"]["agents_md"] is False
+    assert payload["agents_md_state"] == "missing"
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"])
+def test_owned_instruction_file_shadowing_agents_md_fails(
+    project: Path, name: str
+) -> None:
+    """Claude Code skips AGENTS.md while any of these exists, so a set-up
+    project with one is broken even though every other marker is green."""
+    (project / name).write_text("# My rules\n", encoding="utf-8")
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["agent_bootstrap"]["no_claude_md_shadow"] is False
+    assert payload["instruction_shadowing"]["owned"] == [name]
+    assert "no_claude_md_shadow" in payload["error"]
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "CLAUDE.local.md"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "@AGENTS.md\n",
+        "@./AGENTS.md",
+        "\n<!-- Manual fallback: import the root instructions. -->\n\n@AGENTS.md\n",
+    ],
+)
+def test_a_file_that_only_imports_agents_md_is_a_shim_not_a_failure(
+    project: Path, name: str, content: str
+) -> None:
+    (project / name).write_text(content, encoding="utf-8")
+    code, payload, _ = run(project)
+    assert code == 0, payload
+    assert payload["agent_bootstrap"]["no_claude_md_shadow"] is True
+    assert payload["instruction_shadowing"]["shim"] == [name]
+    assert payload["instruction_shadowing"]["owned"] == []
+
+
+@pytest.mark.parametrize("content", ["@AGENTS.md\n", "@./AGENTS.md\n"])
+def test_a_nested_claude_md_that_imports_agents_md_is_owned_not_a_shim(
+    project: Path, content: str
+) -> None:
+    """An import resolves relative to the importing file, so .claude/CLAUDE.md
+    would import .claude/AGENTS.md and still shadow the root file. The shell
+    scripts' is_agents_shim refuses it for the same reason."""
+    (project / ".claude" / "CLAUDE.md").write_text(content, encoding="utf-8")
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["agent_bootstrap"]["no_claude_md_shadow"] is False
+    assert payload["instruction_shadowing"]["owned"] == [".claude/CLAUDE.md"]
+    assert payload["instruction_shadowing"]["shim"] == []
+
+
+def test_a_nested_import_in_a_parent_directory_is_an_ancestor_warning(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    make_project(nested)
+
+    code, payload, _ = run(nested)
+
+    assert code == 0, payload
+    ancestor = str((tmp_path / ".claude" / "CLAUDE.md").resolve())
+    assert ancestor in payload["instruction_shadowing"]["ancestor"]
+
+
+# (name, content) pairs the shell scripts and the detector must classify alike.
+SHIM_PARITY_CASES = [
+    ("CLAUDE.md", "@AGENTS.md\n"),
+    ("CLAUDE.md", "@./AGENTS.md"),
+    ("CLAUDE.md", "\n<!-- Manual fallback. -->\n\n  @AGENTS.md  \n"),
+    ("CLAUDE.md", "@AGENTS.md\r\n"),
+    ("CLAUDE.local.md", "@AGENTS.md\n"),
+    (".claude/CLAUDE.md", "@AGENTS.md\n"),
+    (".claude/CLAUDE.md", "@./AGENTS.md\n"),
+    ("CLAUDE.md", "@AGENTS.md\n- one more rule\n"),
+    ("CLAUDE.md", "@AGENTS.md\n@AGENTS.md\n"),
+    ("CLAUDE.md", "<!--\nmulti-line comment\n-->\n@AGENTS.md\n"),
+    ("CLAUDE.md", "@AGENTS.md <!-- inline comment -->\n"),
+    ("CLAUDE.local.md", "@../AGENTS.md\n"),
+    ("CLAUDE.md", "<!-- only a comment -->\n"),
+    ("CLAUDE.md", ""),
+]
+
+
+def _shell_function(script: Path, name: str) -> str:
+    """The source of the top-level bash function *name* in *script*."""
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = lines.index("}", start)
+    return "\n".join(lines[start : end + 1])
+
+
+@pytest.mark.parametrize("shell_script", ["check.sh", "install.sh", "update.sh"])
+def test_shim_rule_matches_the_shell_scripts(tmp_path: Path, shell_script: str) -> None:
+    """detect_stack.py (through write_agents_md.is_shim) and the shell scripts'
+    is_agents_shim must agree, or a file check.sh accepts fails /start-project
+    (or the reverse) and update.sh retires a file the detector called a shim."""
+    function = _shell_function(REPO_ROOT / "scripts" / shell_script, "is_agents_shim")
+    for index, (name, content) in enumerate(SHIM_PARITY_CASES):
+        root = tmp_path / f"case-{index}"
+        root.mkdir()
+        make_project(root)
+        (root / name).write_text(content, encoding="utf-8", newline="")
+
+        _, payload, _ = run(root)
+        shell = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'{function}\nis_agents_shim "$1" "$2"',
+                "_",
+                str(root / name),
+                name,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        python_shim = name in payload["instruction_shadowing"]["shim"]
+        assert python_shim is (shell.returncode == 0), (
+            f"{shell_script} and detect_stack.py disagree on {name} = {content!r}: "
+            f"python shim={python_shim}, shell exit={shell.returncode}"
+        )
+
+
+def test_an_import_with_any_other_content_is_not_a_shim(project: Path) -> None:
+    (project / "CLAUDE.md").write_text("@AGENTS.md\n- Use tabs.\n", encoding="utf-8")
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["instruction_shadowing"]["owned"] == ["CLAUDE.md"]
+
+
+def test_a_symlinked_claude_md_is_never_a_shim(project: Path) -> None:
+    """install.sh and update.sh classify a link by its type and retire it, so
+    the detector must not call it a tolerated shim whatever it points at."""
+    (project / "shim.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    (project / "CLAUDE.md").symlink_to("shim.md")
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["instruction_shadowing"]["owned"] == ["CLAUDE.md"]
+
+
+def test_ancestor_claude_md_is_a_warning_not_a_failure(tmp_path: Path) -> None:
+    (tmp_path / "CLAUDE.md").write_text("# parent rules\n", encoding="utf-8")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    make_project(nested)
+
+    code, payload, _ = run(nested)
+
+    assert code == 0, payload
+    ancestor = str((tmp_path / "CLAUDE.md").resolve())
+    assert ancestor in payload["instruction_shadowing"]["ancestor"]
+    assert any(ancestor in w for w in payload["bootstrap_warnings"])
+    assert payload["agent_bootstrap"]["no_claude_md_shadow"] is True
+
+
+def test_missing_cli_subagent_contract_fails_the_bootstrap(project: Path) -> None:
+    contract = project / CLI_CONTRACT
+    contract.write_text(
+        contract.read_text(encoding="utf-8").replace(CLI_CONTRACT_HEADING + "\n", ""),
+        encoding="utf-8",
+    )
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["agent_bootstrap"]["cli_subagent_contract"] is False
+
+
+def test_cli_contract_heading_in_agents_md_does_not_count(project: Path) -> None:
+    """The caller-side CLI contract moved out of the root AGENTS.md, which is
+    now project-owned; the heading there is not the contract."""
+    (project / CLI_CONTRACT).unlink()
+    (project / "AGENTS.md").write_text(
+        SKELETON_AGENTS_MD + f"\n{CLI_CONTRACT_HEADING}\n", encoding="utf-8"
     )
     code, payload, _ = run(project)
     assert code == 2
@@ -358,9 +611,22 @@ def test_missing_cli_subagent_contract_fails_the_bootstrap(project: Path) -> Non
 def test_inline_mention_of_the_cli_contract_heading_is_not_the_heading(
     project: Path,
 ) -> None:
-    (project / "AGENTS.md").write_text(
-        f"# AGENTS\n\nsee `{CLI_CONTRACT_HEADING}` below\n", encoding="utf-8"
+    (project / CLI_CONTRACT).write_text(
+        f"# CLI Contract\n\nsee `{CLI_CONTRACT_HEADING}` below\n", encoding="utf-8"
     )
     code, payload, _ = run(project)
     assert code == 2
     assert payload["agent_bootstrap"]["cli_subagent_contract"] is False
+
+
+def test_isolated_mode_still_finds_the_sibling_writer(project: Path) -> None:
+    """``python3 -I`` drops the script's directory from sys.path; the AGENTS.md
+    model imported from write_agents_md.py must still load there."""
+    result = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "--project-root", str(project)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["agents_md_state"] == "skeleton"

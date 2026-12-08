@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check.sh -- Consistency checker for the repository's agent contracts.
-# Validates shared contracts, bootstraps, tier IDs, version-free model policy, CLI plug-in
-# profiles, and updater config.
+# Validates shared contracts, the root AGENTS.md bootstrap, tier IDs,
+# version-free model policy, CLI plug-in profiles, and updater config.
 # Exit 0 only if all checks pass.
 set -euo pipefail
 
@@ -77,11 +77,11 @@ check "Tier IDs present in tiers.md" check_tier_ids
 # 3a) No pinned model versions in template-owned files. Models are resolved per
 #     call from each CLI plug-in's family policy (cli.json), so a version
 #     literal here is a pin that goes stale. The scope is template-owned paths
-#     only: this script ships downstream, and project docs may name models.
+#     only: this script ships downstream, and project docs -- root AGENTS.md
+#     included -- may name models.
 # --------------------------------------------------------------------------
 check_no_model_version_literals() {
     local -a scope=(
-        "${ROOT}/AGENTS.md"
         "${ROOT}/.claude/rules"
         "${ROOT}/.claude/skills"
         "${ROOT}/.claude/agents"
@@ -151,21 +151,16 @@ check_safe_dirs() {
 check "Template runtime paths in SAFE_DIRS" check_safe_dirs
 
 # --------------------------------------------------------------------------
-# 5) Root AGENTS.md is the complete contract: the main-agent orchestration
-#    policy and the CLI-executor contract now live in the one file every
-#    runtime auto-loads.
+# 5) .claude/rules/orchestration.md is the complete main-agent contract
 # --------------------------------------------------------------------------
 check_root_contract() {
-    local contract="${ROOT}/AGENTS.md"
+    local contract="${ROOT}/.claude/rules/orchestration.md"
     if [[ ! -f "${contract}" || -L "${contract}" ]]; then
-        echo "  AGENTS.md not found, or is a symlink instead of a real file"
+        echo "  .claude/rules/orchestration.md not found, or is a symlink instead of a real file"
         return 1
     fi
 
     local ok=true
-    # Both halves of the merged contract. The main-agent policy sections come
-    # first, the CLI-executor sections after; a delegated run loads this file
-    # and nothing else, so every section has to be in it.
     local headings=(
         "## Mission"
         "## Non-Goals"
@@ -177,138 +172,256 @@ check_root_contract() {
         "## Quality Gates"
         "## Language Protocol"
         "## Native Runtime Boundary"
-        "## Required Response Structure"
-        "## Handoff Rules"
-        "## Cross-CLI Subagent Invocation"
-        "## Internal Context References"
-        "## Guardrails (Completion Verification)"
     )
     local heading
     for heading in "${headings[@]}"; do
-        if ! grep -Fxq "${heading}" "${contract}"; then
-            echo "  Missing contract heading: ${heading}"
+        if [[ "$(grep -Fxc "${heading}" "${contract}" || true)" != "1" ]]; then
+            echo "  Contract heading missing or duplicated: ${heading}"
             ok=false
         fi
     done
 
     local definition
     for definition in "${ROOT}"/.claude/agents/*.md; do
+        [[ -e "${definition}" ]] || continue
         local agent_name
         agent_name="$(basename "${definition}" .md)"
         grep -Fq "\`${agent_name}\`" "${contract}" || {
-            echo "  Missing agent in AGENTS.md catalog: ${agent_name}"
+            echo "  Missing agent in orchestration.md catalog: ${agent_name}"
             ok=false
         }
     done
     for definition in "${ROOT}"/.claude/skills/*/SKILL.md; do
+        [[ -e "${definition}" ]] || continue
         local skill_name
         skill_name="$(basename "$(dirname "${definition}")")"
         grep -Fq "\`${skill_name}\`" "${contract}" || {
-            echo "  Missing skill in AGENTS.md catalog: ${skill_name}"
+            echo "  Missing skill in orchestration.md catalog: ${skill_name}"
             ok=false
         }
     done
 
-    # Runtime adapters stay reachable from the one contract every CLI loads.
+    # The contract the main agent loads must reach the plug-ins, the tiers, the
+    # caller-side CLI contract, and the shared state it routes through.
     local reference
     for reference in ".claude/skills/codex-system/SKILL.md" \
-        ".claude/skills/antigravity-system/SKILL.md" \
-        ".claude/rules/tiers.md"; do
+        ".claude/skills/antigravity-system/SKILL.md" ".claude/rules/tiers.md" \
+        ".claude/rules/cli-contract.md" "executor_contract.md" \
+        ".claude/STATE.md" ".claude/docs/DESIGN.md" ".claude/docs/change_main.md"; do
         grep -Fq "${reference}" "${contract}" || {
-            echo "  Missing route in root AGENTS.md: ${reference}"
+            echo "  Missing reference in orchestration.md: ${reference}"
             ok=false
         }
     done
 
-    if [[ -e "${ROOT}/.claude/rules/orchestration.md" ]]; then
-        echo "  Duplicate orchestration contract still exists under .claude/rules/"
+    # Detail belongs in the other rules; this cap keeps the always-loaded
+    # contract from growing into one.
+    if (( $(wc -l < "${contract}") > 180 )); then
+        echo "  orchestration.md exceeds 180 lines"
         ok=false
     fi
-
-    local index_entry
-    index_entry=$(grep -F 'Root agent contract' "${ROOT}/.claude/docs/INDEX.md" || true)
-    if [[ "${index_entry}" != *"normative"* ]]; then
-        echo "  Root agent contract is not registered as normative in INDEX.md"
+    grep -Fq "Japanese" "${contract}" || {
+        echo "  orchestration.md does not state the user-facing language"
         ok=false
-    fi
+    }
+    grep -Fqi "verify" "${contract}" || {
+        echo "  orchestration.md does not require verification"
+        ok=false
+    }
+    # The scope line keeps a wrapper-started executor from acting as main.
+    grep -Fq "delegated executor" "${contract}" || {
+        echo "  orchestration.md does not scope itself away from delegated executors"
+        ok=false
+    }
+    grep -Fq "built-in \`/init\`" "${contract}" || {
+        echo "  orchestration.md does not forbid Claude Code's built-in /init"
+        ok=false
+    }
 
-    ${ok}
-}
-check "Root orchestration contract" check_root_contract
-
-# --------------------------------------------------------------------------
-# 5b) No CLAUDE.md anywhere: Claude Code reads root AGENTS.md directly ONLY
-#     while no CLAUDE.md sits in the working directory or above it. A
-#     CLAUDE.md shadows the contract silently -- no warning, no error.
-# --------------------------------------------------------------------------
-check_no_claude_md() {
-    local ok=true
-    local shadow
-    for shadow in CLAUDE.md .claude/CLAUDE.md CLAUDE.local.md; do
-        if [[ -e "${ROOT}/${shadow}" || -L "${ROOT}/${shadow}" ]]; then
-            echo "  ${shadow} exists: Claude Code reads it instead of root AGENTS.md"
-            echo "  and silently stops loading the contract. Delete it; the merged"
-            echo "  main-agent policy belongs in AGENTS.md."
+    local index="${ROOT}/.claude/docs/INDEX.md" row label file
+    for row in "Main-agent contract:.claude/rules/orchestration.md" \
+        "CLI contract:.claude/rules/cli-contract.md" \
+        "Executor contract:.claude/skills/_shared/executor_contract.md"; do
+        label="${row%%:*}"
+        file="${row#*:}"
+        local entry
+        entry="$(grep -F "| ${label}" "${index}" 2>/dev/null || true)"
+        if [[ "${entry}" != *"normative"* || "${entry}" != *"${file}"* ]]; then
+            echo "  ${file} is not registered as normative (${label}) in INDEX.md"
             ok=false
         fi
     done
+
     ${ok}
 }
-check "No CLAUDE.md shadows AGENTS.md" check_no_claude_md
+check "Main-agent orchestration contract" check_root_contract
 
 # --------------------------------------------------------------------------
-# 6) Root instructions stay bounded and carry the always-needed information
+# 5b) No instruction file shadows AGENTS.md: Claude Code skips AGENTS.md while
+#     CLAUDE.md, CLAUDE.local.md, or .claude/CLAUDE.md exists in the project or
+#     a parent. A regular root file that only imports "@AGENTS.md" (its one
+#     line, blank lines and one-line HTML comments aside) is the manual
+#     fallback; imports resolve relative to the importing file, so
+#     .claude/CLAUDE.md never is.
 # --------------------------------------------------------------------------
-check_ordered_references() {
-    local file="$1"
-    shift
-    local previous_line=0
-    local reference
-    local current_line
+is_agents_shim() {
+    local file="$1" relative="$2"
+    [[ -f "${file}" && ! -L "${file}" && "${relative}" != */* ]] || return 1
+    awk '
+        {
+            line = $0
+            gsub(/^[ \t\r\v\f]+|[ \t\r\v\f]+$/, "", line)
+            if (line == "" || line ~ /^<!--.*-->$/) next
+            if (line != "@AGENTS.md" && line != "@./AGENTS.md") { other = 1; exit }
+            imports++
+        }
+        END { exit (!other && imports == 1 ? 0 : 1) }' "${file}"
+}
 
-    for reference in "$@"; do
-        current_line=$(grep -nF -- "${reference}" "${file}" | head -1 | cut -d: -f1 || true)
-        if [[ -z "${current_line}" ]]; then
-            echo "  Missing reference in ${file#"${ROOT}/"}: ${reference}"
-            return 1
+check_instruction_shadowing() {
+    local ok=true name file dir
+    local user_memory="${HOME:-/nonexistent}/.claude/CLAUDE.md"
+    for name in CLAUDE.md CLAUDE.local.md .claude/CLAUDE.md; do
+        file="${ROOT}/${name}"
+        if [[ -e "${file}" || -L "${file}" ]] && ! is_agents_shim "${file}" "${name}"; then
+            echo "  ${name} makes Claude Code skip AGENTS.md; scripts/update.sh backs it up,"
+            echo "  records it for /start-project, and removes it"
+            ok=false
         fi
-        if ((current_line <= previous_line)); then
-            echo "  Out-of-order reference in ${file#"${ROOT}/"}: ${reference}"
-            return 1
-        fi
-        previous_line=${current_line}
     done
+    dir="$(dirname "$(cd "${ROOT}" && pwd -P)")"
+    while :; do
+        for name in CLAUDE.md CLAUDE.local.md .claude/CLAUDE.md; do
+            file="${dir%/}/${name}"
+            [[ "${file}" == "${user_memory}" ]] && continue
+            if [[ -f "${file}" ]] && ! is_agents_shim "${file}" "${name}"; then
+                echo "  WARN: ${file} (a parent directory) makes Claude Code skip AGENTS.md"
+            fi
+        done
+        [[ "${dir}" == "/" ]] && break
+        dir="$(dirname "${dir}")"
+    done
+    ${ok}
+}
+check "No instruction file shadows AGENTS.md" check_instruction_shadowing
+
+# --------------------------------------------------------------------------
+# 6) Root AGENTS.md is the single, thin, project-owned bootstrap, and the
+#    template policy it points to exists under .claude/
+# --------------------------------------------------------------------------
+# Body of a "## " section (up to the next "## " heading).
+markdown_section() {
+    awk -v h="$2" '{sub(/\r$/, "")} $0 == h {found = 1; next} found && /^## / {exit} found {print}' "$1"
 }
 
 check_bootstrap_references() {
-    local root_agents="${ROOT}/AGENTS.md"
+    local agents="${ROOT}/AGENTS.md"
     local ok=true
 
-    # The merged contract carries two roles, so the cap is 400 rather than the
-    # 150 that bounded the old router-only file. It is a ceiling, not a target:
-    # detail belongs under .claude/rules/.
-    if (( $(wc -l < "${root_agents}") > 400 )); then
-        echo "  AGENTS.md exceeds 400 lines"
+    if [[ ! -f "${agents}" || -L "${agents}" ]]; then
+        echo "  Root AGENTS.md not found, or is a symlink instead of a real file"
+        return 1
+    fi
+    local heading formatted=true
+    for heading in "## Project" "## Commands" "## Conventions" "## Agent Roles" \
+        "## Orchestra References"; do
+        if [[ "$(tr -d '\r' < "${agents}" | grep -Fxc "${heading}" || true)" != "1" ]]; then
+            echo "  Root AGENTS.md heading missing or duplicated: ${heading}"
+            formatted=false
+            ok=false
+        fi
+    done
+    if [[ "${formatted}" == false ]]; then
+        echo "  AGENTS.md is not in the Orchestra format: run /start-project"
+        echo "  (write_agents_md.py --adopt-unrecognized) to back it up and adopt the skeleton"
+    fi
+    if (( $(wc -l < "${agents}") > 150 )); then
+        echo "  Root AGENTS.md exceeds 150 lines"
         ok=false
     fi
-    local reference
-    for reference in ".claude/rules/" ".claude/skills/" ".claude/agents/" \
-        ".claude/STATE.md" ".claude/docs/DESIGN.md" ".claude/docs/change_main.md"; do
-        grep -Fq "${reference}" "${root_agents}" || {
-            echo "  Missing essential root instruction: ${reference}"
+    if (( $(wc -c < "${agents}") >= 32768 )); then
+        echo "  Root AGENTS.md is 32 KiB or larger"
+        ok=false
+    fi
+    if grep -q '@orchestra:' "${agents}"; then
+        echo "  Legacy boundary marker found in root AGENTS.md"
+        ok=false
+    fi
+    # Sections are captured first: piping them into grep -q under pipefail
+    # could fail on SIGPIPE when grep stops reading early.
+    local roles references marker
+    roles="$(markdown_section "${agents}" "## Agent Roles")"
+    references="$(markdown_section "${agents}" "## Orchestra References")"
+    for marker in "executor_contract.md" "ORCHESTRA_ROLE"; do
+        grep -Fq "${marker}" <<< "${roles}" || {
+            echo "  Root AGENTS.md Agent Roles does not mention ${marker}"
             ok=false
         }
     done
-    grep -Fq "Japanese" "${root_agents}" || ok=false
-    grep -Fqi "verify" "${root_agents}" || ok=false
-    if grep -q '@orchestra:' "${root_agents}"; then
-        echo "  Legacy boundary marker found in AGENTS.md"
-        ok=false
+    for marker in ".claude/rules/orchestration.md" ".claude/rules/cli-contract.md"; do
+        grep -Fq "${marker}" <<< "${references}" || {
+            echo "  Root AGENTS.md Orchestra References does not mention ${marker}"
+            ok=false
+        }
+    done
+
+    # Template repository only (the manifest is never installed downstream):
+    # the shipped skeleton must be a blob the updater recognizes, or the next
+    # update would keep it as project content, and the copy /start-project
+    # adopts from must be the same file.
+    local manifest="${ROOT}/scripts/bootstrap-template-blobs.txt"
+    if [[ -f "${manifest}" ]]; then
+        local blob
+        blob="$(git hash-object --no-filters -- "${agents}")"
+        grep -Fxq "AGENTS.md"$'\t'"${blob}" "${manifest}" || {
+            echo "  AGENTS.md blob ${blob} is not listed in scripts/bootstrap-template-blobs.txt"
+            ok=false
+        }
+        cmp -s "${agents}" "${ROOT}/.claude/skills/start-project/references/agents-skeleton.md" || {
+            echo "  start-project/references/agents-skeleton.md differs from AGENTS.md"
+            ok=false
+        }
     fi
+
+    local section
+    for section in "## Cross-CLI Subagent Invocation" \
+        "## Guardrails (Completion Verification)"; do
+        grep -Fxq "${section}" "${ROOT}/.claude/rules/cli-contract.md" 2>/dev/null || {
+            echo "  .claude/rules/cli-contract.md is missing: ${section}"
+            ok=false
+        }
+    done
+    for section in "## Role" "## Required Response Structure" "## Handoff Rules"; do
+        grep -Fxq "${section}" "${ROOT}/.claude/skills/_shared/executor_contract.md" 2>/dev/null || {
+            echo "  executor_contract.md is missing: ${section}"
+            ok=false
+        }
+    done
 
     ${ok}
 }
 check "Bootstrap references" check_bootstrap_references
+
+# --------------------------------------------------------------------------
+# 6c) Both consult wrappers inject the executor contract
+# --------------------------------------------------------------------------
+check_executor_contract_wiring() {
+    local ok=true wrapper
+    local shared="${ROOT}/.claude/skills/_shared"
+    for wrapper in cli_consult.py codex_consult.py; do
+        if ! grep -Fq "executor_contract.prepare_prompt" "${shared}/${wrapper}" 2>/dev/null ||
+            ! grep -Fq "executor_contract.executor_env" "${shared}/${wrapper}" 2>/dev/null; then
+            echo "  ${wrapper} does not inject the executor contract"
+            ok=false
+        fi
+    done
+    grep -Fq 'ROLE_ENV_VAR = "ORCHESTRA_ROLE"' "${shared}/executor_contract.py" 2>/dev/null || {
+        echo "  executor_contract.py does not define ORCHESTRA_ROLE"
+        ok=false
+    }
+    ${ok}
+}
+check "Executor contract wiring" check_executor_contract_wiring
 
 # --------------------------------------------------------------------------
 # 7) Runtime layout: .claude/ is the physical source. Native CLI directories
@@ -331,8 +444,9 @@ check_native_boundaries() {
     # checkout survives filesystems and CI runners that do not honour symlinks.
     local real_file
     for real_file in AGENTS.md \
-        .claude/STATE.md .claude/rules/tiers.md .claude/docs/INDEX.md \
-        .claude/docs/change_main.md; do
+        .claude/STATE.md .claude/rules/tiers.md .claude/rules/orchestration.md \
+        .claude/rules/cli-contract.md .claude/skills/_shared/executor_contract.md \
+        .claude/docs/INDEX.md .claude/docs/change_main.md; do
         if [[ ! -f "${ROOT}/${real_file}" || -L "${ROOT}/${real_file}" ]]; then
             echo "  Must be a real file, not a symlink or missing: ${real_file}"
             ok=false
@@ -411,6 +525,42 @@ check_skill_scripts() {
     ${ok}
 }
 check "Skill scripts and docs in sync" check_skill_scripts
+
+# --------------------------------------------------------------------------
+# 9) Peer-CLI routing: where the Antigravity plug-in is installed, it is a
+#    formally routed, read-only Tier 1 subagent, not just a wrapper target.
+# --------------------------------------------------------------------------
+check_peer_cli_routing() {
+    if [[ ! -f "${ROOT}/.claude/skills/antigravity-system/cli.json" ]]; then
+        echo "  Antigravity plug-in not installed"
+        return 0
+    fi
+    local ok=true
+    local agent="${ROOT}/.claude/agents/antigravity-delegate.md"
+    if [[ ! -f "${agent}" ]]; then
+        echo "  Missing agent definition: .claude/agents/antigravity-delegate.md"
+        return 1
+    fi
+    grep -Fxq 'model: sonnet' "${agent}" || {
+        echo "  antigravity-delegate.md must declare 'model: sonnet'"
+        ok=false
+    }
+    # The flag must sit in the command itself; prose such as "never omit
+    # `--read-only`" must not be able to satisfy the check on its own.
+    grep -Fq -- 'cli_consult.py --cli antigravity --read-only' "${agent}" || {
+        echo "  antigravity-delegate.md must call 'cli_consult.py --cli antigravity --read-only'"
+        ok=false
+    }
+    local rule
+    for rule in delegation.md tiers.md; do
+        grep -Fq 'antigravity-delegate' "${ROOT}/.claude/rules/${rule}" 2>/dev/null || {
+            echo "  .claude/rules/${rule} does not route to antigravity-delegate"
+            ok=false
+        }
+    done
+    ${ok}
+}
+check "Peer CLI routing" check_peer_cli_routing
 
 # --------------------------------------------------------------------------
 # Summary

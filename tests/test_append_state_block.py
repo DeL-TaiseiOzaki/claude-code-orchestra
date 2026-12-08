@@ -4,8 +4,9 @@ This script mutates ``.claude/STATE.md`` — the file every session reads first 
 and had no test file at all. The tests below pin the four documented guarantees
 (dry-run by default, atomic replace, concurrent-modification guard, validation
 of the composed result before replacing), the ``## Repository Identity`` writer
-that ``init/SKILL.md`` previously performed by hand with raw Edit/Write, and the
-``progress_tracker_preserved`` field, which used to be a hard-coded ``True``.
+that the project-setup skill previously performed by hand with raw Edit/Write,
+and the ``progress_tracker_preserved`` field, which used to be a hard-coded
+``True``.
 
 Every test runs against a copy of the repository's own STATE.md under
 ``--project-root tmp_path``, so the real shared state is never touched.

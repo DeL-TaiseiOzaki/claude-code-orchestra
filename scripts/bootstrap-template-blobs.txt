@@ -1,0 +1,111 @@
+# Every root AGENTS.md and CLAUDE.md that a template version has shipped,
+# identified by git blob sha1 (content hashed with `git hash-object
+# --no-filters`). scripts/update.sh reads this list from the fetched template
+# and scripts/install.sh from its source tree, to tell an unmodified template
+# copy from project content: a listed AGENTS.md is replaced by the current
+# skeleton, and a listed CLAUDE.md is still backed up but labelled a template
+# copy. Anything not listed is treated as the project's own. This file is read
+# by the template scripts only; it is not copied into projects.
+#
+# Format: UTF-8, '#' comments and blank lines ignored, otherwise two
+# TAB-separated fields per line, sorted with LC_ALL=C:
+#   <path><TAB><40-hex git blob sha1>
+# <path> is AGENTS.md or CLAUDE.md. Symlinks are not listed: the scripts
+# classify a symlink by its type, never by its content.
+#
+# Generated from the full template history (run in a non-shallow checkout):
+#
+#   for c in $(git rev-list origin/main origin/claude-only); do
+#       git ls-tree "$c" -- AGENTS.md CLAUDE.md
+#   done | awk '($1 == "100644" || $1 == "100755") && $2 == "blob" {
+#       print $4 "\t" $3
+#   }' | LC_ALL=C sort -u
+#
+# Also listed, although no commit on those branches carries them: root
+# AGENTS.md and CLAUDE.md blobs from unmerged pre-release and pull-request
+# branches, and the current skeleton before its commit lands.
+# The list is append-only. Every edit to the root AGENTS.md skeleton must add
+# its new blob (`git hash-object --no-filters AGENTS.md`); scripts/check.sh and
+# the test suite fail in the template repository while it is missing.
+
+AGENTS.md	09bf014c67893ae22f938da0785323ee5456280a
+AGENTS.md	14054e1f826887df0828f2610efe376dc9a82f73
+AGENTS.md	200310a6eeca345de15efea086c242285656917c
+AGENTS.md	24af8785045f8fe00c1b4a6072878d4510130f17
+AGENTS.md	26941d80fa2a98bc126279d7cf041426cb9c442d
+AGENTS.md	3771fcd37b102405b5685d310ac93de06c5afcf8
+AGENTS.md	3e12663c2f79e88d1d77f885254eb421fa11a3ab
+AGENTS.md	4239ca937a905bf1a17cf4d9f6ac72d10a466c1e
+AGENTS.md	4328811822e49952afbadf0802a1d7dde94a6fb1
+AGENTS.md	51c7158710ac22cbfc60dda80658388003d53347
+AGENTS.md	57b4bcc0d2759b2f7f2c39b9efe0ea980a024038
+AGENTS.md	60bf015b7e28a1b90d6b79de21bbabcbbc1d4636
+AGENTS.md	69348a0883bb06cc4f00f1b97fe371b587cc03d4
+AGENTS.md	6c91b2ac323a8d18e383f4149f7a07acc703d011
+AGENTS.md	6e79177ba1d1ea052281e6a59885e5ca269f75b2
+AGENTS.md	74ec55fd7093f8505c03142247f1398bb8248517
+AGENTS.md	7529ed6447317b7ff146d5f79a00f35093a21545
+AGENTS.md	76af6047b5ff2bf6edcb3b5540b94ef70c7dcebe
+AGENTS.md	7c9b31a86558b888ce07e1caaccb31113f539280
+AGENTS.md	7d87ef22bfe50baa2b16fbcb36a6074333edbc29
+AGENTS.md	90c08e26f7b2d761e0e81a91a859a15ea5f062e2
+AGENTS.md	925990eaa6e8d6e47fea3624820f584d50320aec
+AGENTS.md	93292af845ad6c2d5d544dc8d3a27fe7ac3f3b9a
+AGENTS.md	9ac157e36c8ee4b815e06642a22e0c6d8baba0a6
+AGENTS.md	a7ee7dd2ad130e6f38d6bd7588fef99a0bee8228
+AGENTS.md	a801564fa7aa7f538a1c6a3c6247512dd026fedb
+AGENTS.md	aa31c6ecd77e58c6f0abda6d2c6542c359a01eb0
+AGENTS.md	aba718933cb20c18dfe46881b49659cea90877dd
+AGENTS.md	bdf5276f2ee8911c403f2af3823f418c07c8b926
+AGENTS.md	c10a7c8da09a5c18eee3d474f4c5903aa1971625
+AGENTS.md	c7a1614b12923541c5211fe8ee281819c79e31ba
+AGENTS.md	c97635ab800e3e5c2633c207c21bbbbc44912716
+AGENTS.md	cce6f8eaf074dace1bac756ffbbcfc9a7c4592e0
+AGENTS.md	cd9406b58af07698b0fe943e23300bc94e7fc92b
+AGENTS.md	d3ae4edd959df8256139ce6a2eff1834ba94f61b
+AGENTS.md	d889c23e87d4b7766567bf3832f2226afa928f03
+AGENTS.md	dca40f87696d90e1dfd20aa58f7d60d6a10c3589
+AGENTS.md	ddad544bb23a56891bbbedc3538b0545f1e2d36d
+AGENTS.md	e6c87e0e25fc0dd4fb0f2debed4ef0c01b569959
+AGENTS.md	e8c2fb8661265872fda7603f66622649f7807c43
+AGENTS.md	f1a479286f736634f2ea994bbb71e06f207698bc
+AGENTS.md	f3845fc1e3358adf019a9844ca165c31b11d7d2c
+AGENTS.md	f80715eb7591ea310f8e617dc83c9bd64d931f2a
+AGENTS.md	fa1fe64a07894e40f87f0b70183115dc91df1215
+AGENTS.md	fa553c9c5062cf67ba85e0184cd58721148b5e8b
+AGENTS.md	fddfe747ed53adc9ba0c0341614181fd1babd23f
+AGENTS.md	ff64f178ea0c7cbcc11872bd1643072a20f2d563
+CLAUDE.md	002d3da24b730393b7e8916b73f86c6bc6b925f0
+CLAUDE.md	086c2efe3b98c00a075550b4da3cc2ace322f8a7
+CLAUDE.md	1000caec68de0266d7a907f1e48b6a19e419a3ab
+CLAUDE.md	11fbc419ef477695d098410c0f793cacf95142a6
+CLAUDE.md	154c9a8eb85956a25723c2c85a2525669e51fe56
+CLAUDE.md	1ab380dacb04bc7ff850da3e2503be059ea38341
+CLAUDE.md	1cd810ef0c9daae5f31f1819c4f2fa59d8449e06
+CLAUDE.md	2442521532448dcc3f6eb429db616daf6d05685d
+CLAUDE.md	247fa29ddb049c28b4e3f74dcfd89d0cc296f138
+CLAUDE.md	27b2947458b374f7b48efe7e72630c9705bcf37c
+CLAUDE.md	34c350c07a4b55676f5363a8c4f9455aba3e68a2
+CLAUDE.md	3a2b3aec7754727778a24eb5d1d97481e24905f6
+CLAUDE.md	5bf3bfe6481dc9f4b62474df2b641863abaaeea7
+CLAUDE.md	5f61cf8d1de48a38f171f7d7cbbe9d07e0d0e902
+CLAUDE.md	67d416138e1ef64e504b9e35dd3ac4f6533d41ca
+CLAUDE.md	6a3406292cdc3e7eac59f1f60fedfe3f39480923
+CLAUDE.md	6a491c217e92c102e7cb4f66a41b01e563ac32c5
+CLAUDE.md	6fef065991838b6c26eb7a583c79505f94d73619
+CLAUDE.md	7c2a526ff679c3be57090eb40dbbb779b00e692d
+CLAUDE.md	83f0c349c405771ddc0cf906e5c0e23364c43f28
+CLAUDE.md	94359728542c63b9425cd775ec8a8875eb1ca0ca
+CLAUDE.md	9924405446b46208c6dba05f113c74f87c7c2f9c
+CLAUDE.md	b37d07ccad9a2a6969201e28eef0c6c2be00dfe1
+CLAUDE.md	b4dcee828231df83e2a7697084e94ec6ad359b25
+CLAUDE.md	c3088595960f14ea8ceb0961142368897bfb6ad3
+CLAUDE.md	cf8640a10722600459cb92fa4f0afdfdb3faeac3
+CLAUDE.md	d1fb3bc09ed3c51b152d94ead49e9ea361d015e5
+CLAUDE.md	d643f42d5d73ce224e203abf61a2fbac7e946ab3
+CLAUDE.md	d986d7645de8d370ff8c3ad68c563d0deb543906
+CLAUDE.md	dd1ba85b591d2aa975ca324474a4b2cdc8773e4a
+CLAUDE.md	e0753db912868721ac4547629a933126df895568
+CLAUDE.md	e3c51f4abdd5ce158b23357159b7fe4dbd350b47
+CLAUDE.md	e76f3e972c61fed0f55dcf634fd8b381f8287c94
+CLAUDE.md	ed8e4b4170b17f0d1d8575f473b2bcb270d3a714

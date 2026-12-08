@@ -1,10 +1,12 @@
 """Shared helpers for the installer/updater legacy-cleanup tests.
 
 ``build_template`` creates a minimal committed template repository from an
-explicit file set plus the live ``scripts/install.sh``, ``scripts/update.sh``
-and ``scripts/legacy-template-files.txt``. It does not copy the working tree,
-so the tests neither read nor depend on any other content of this repository
-(in particular not on whether it still contains ``.agents/`` or ``.codex/``).
+explicit file set plus the live ``scripts/install.sh``, ``scripts/update.sh``,
+``scripts/legacy-template-files.txt``, ``scripts/bootstrap-template-blobs.txt``
+and the root ``AGENTS.md`` skeleton. It does not copy the rest of the working
+tree, so the tests neither read nor depend on any other content of this
+repository (in particular not on whether it still contains ``.agents/`` or
+``.codex/``).
 """
 
 from __future__ import annotations
@@ -19,10 +21,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEGACY_LIST = REPO_ROOT / "scripts" / "legacy-template-files.txt"
 LEGACY_FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "legacy_template"
+BOOTSTRAP_MANIFEST = REPO_ROOT / "scripts" / "bootstrap-template-blobs.txt"
+BOOTSTRAP_FIXTURE_DIR = (
+    Path(__file__).resolve().parent / "fixtures" / "bootstrap_template"
+)
 SCRIPTS_UNDER_TEST = (
     "scripts/install.sh",
     "scripts/update.sh",
     "scripts/legacy-template-files.txt",
+    "scripts/bootstrap-template-blobs.txt",
 )
 
 # Byte-exact copies of blobs that earlier template versions shipped, keyed by
@@ -40,9 +47,21 @@ LEGACY_LINKS: dict[str, str] = {
     ".codex/commands": "../.agent/commands",
 }
 
-TEMPLATE_FILES: dict[str, str] = {
+# Byte-exact root AGENTS.md / CLAUDE.md blobs that earlier template versions
+# shipped, keyed by the project path they were installed at. The file name is
+# the blob SHA.
+BOOTSTRAP_FIXTURES: dict[str, str] = {
+    "AGENTS.md": "925990eaa6e8d6e47fea3624820f584d50320aec",
+    "CLAUDE.md": "5f61cf8d1de48a38f171f7d7cbbe9d07e0d0e902",
+}
+
+# The skeleton is the real one: the updater recognizes it only through the
+# manifest, which lists the live skeleton's blob.
+SKELETON = (REPO_ROOT / "AGENTS.md").read_bytes()
+
+TEMPLATE_FILES: dict[str, str | bytes] = {
     "VERSION": "9.9.9\n",
-    "AGENTS.md": "# Shared agent contract\n",
+    "AGENTS.md": SKELETON,
     ".claude/settings.json": '{"hooks": {}}\n',
     ".claude/STATE.md": "# State\n",
     ".claude/skills/demo-skill/SKILL.md": "# Demo skill\n",
@@ -116,6 +135,12 @@ def legacy_blob(sha: str) -> bytes:
 
 def legacy_fixture_bytes(project_path: str) -> bytes:
     return legacy_blob(LEGACY_FIXTURES[project_path])
+
+
+def bootstrap_blob(project_path: str) -> bytes:
+    """Return the shipped fixture blob for a root bootstrap path."""
+    sha = BOOTSTRAP_FIXTURES[project_path]
+    return (BOOTSTRAP_FIXTURE_DIR / f"{sha}.blob").read_bytes()
 
 
 def plant_legacy_files(project: Path) -> None:

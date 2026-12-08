@@ -63,6 +63,7 @@ Do NOT delegate to Codex when:
   security/concurrency/data-integrity risk, or repeated failure) → `general-purpose-opus`
 - **Codebase analysis** → `general-purpose-opus` (Opus 1M context)
 - **External information retrieval / web research** → `general-purpose-opus` (WebSearch/WebFetch)
+- **Report drafting from supplied sources, video content reading, Japanese prose polishing** → `antigravity-delegate` (any code, design, debugging, or review aspect still goes to Codex)
 
 ## Hook-Detected Triggers
 
@@ -125,11 +126,11 @@ delegating subagent **MUST verify before trusting it**:
 then re-delegate at most once with the original prompt plus failure context.
 If the second attempt also fails, halt and require explicit user approval.
 
-Canonical definition: `AGENTS.md` section "Guardrails (Completion
-Verification)".
+Canonical definition: `.claude/rules/cli-contract.md` section "Guardrails
+(Completion Verification)".
 
 ## Language Protocol
 
 Ask Codex in English and read its answer in English. The user-facing report
-follows `AGENTS.md` `## Language Protocol` for language and
+follows `AGENTS.md` `## Conventions` for language and
 `.claude/rules/language.md` `## Response Style` for how that reply reads.

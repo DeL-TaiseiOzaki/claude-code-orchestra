@@ -14,9 +14,13 @@ available as executors or advisors when their capabilities fit the task.
 
 - `.claude/` remains the physical source for rules, skills, agent definitions,
   hooks, state, and docs, whichever runtime is main.
-- Root `AGENTS.md` remains the single contract every runtime auto-loads: it
-  carries both the main-agent and the CLI-agent contract. It is a real file,
-  and no `CLAUDE.md` exists — Claude Code reads `AGENTS.md` only when none does.
+- Root `AGENTS.md` remains the single project-owned bootstrap every runtime
+  auto-loads; the main-agent contract is `.claude/rules/orchestration.md` and
+  the caller-side CLI contract is `.claude/rules/cli-contract.md`. All are real
+  files, and no `CLAUDE.md` exists — Claude Code reads `AGENTS.md` only when
+  none does.
+- Only Claude Code auto-loads `.claude/rules/`. A non-Claude main agent must
+  read `orchestration.md` and `cli-contract.md` explicitly.
 - Rules, skills, agent definitions, hooks, state, and docs are never copied
   into another runtime's native directory; the template ships none.
 - Machine-readable native settings remain in each product's required path and
@@ -30,7 +34,8 @@ available as executors or advisors when their capabilities fit the task.
    default for future installations. Treat an unqualified request as
    repository-only.
 2. Verify that the target runtime is installed and can read root `AGENTS.md`,
-   `.claude/STATE.md`, relevant `.claude/rules/`, and its supported skills.
+   `.claude/STATE.md`, `.claude/rules/orchestration.md`,
+   `.claude/rules/cli-contract.md`, and its supported skills.
 3. Inspect the target runtime's current native discovery/configuration
    requirements. Add only the minimum native config needed, in that runtime's
    documented path, pointing to root `AGENTS.md` or `.claude/` content where
@@ -42,10 +47,10 @@ available as executors or advisors when their capabilities fit the task.
 6. Translate hooks, model selection, permissions, and sandbox settings only
    where the target runtime requires machine-readable configuration. Preserve
    least privilege and document any unavoidable semantic difference.
-7. Update the default statement in `AGENTS.md`, the `.claude/STATE.md`
-   seed, and installer/updater manifests only when the user requested a new
-   template default. A repository-only switch changes only `.claude/STATE.md`
-   and must survive updates without modifying template-owned bootstrap files.
+7. Update the default statement in `.claude/rules/orchestration.md`, the
+   `.claude/STATE.md` seed, and installer/updater manifests only when the user
+   requested a new template default. A repository-only switch changes only
+   `.claude/STATE.md`, and the project-owned `AGENTS.md` stays untouched.
 8. Record the decision in the appropriate design log and run the validation
    below.
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Collect Guardrail evidence about a delegated run's diff. Never auto-accepts.
 
-root `AGENTS.md` Guardrails require the *caller* to inspect a
-delegated run's diff for unapproved deletions, stub/placeholder completions,
-out-of-scope changes, and cheating patterns (deleted, skipped, or weakened
-tests, swallowed exceptions, hard-coded returns).  That was prose in two rule
+The Guardrails in `.claude/rules/cli-contract.md` require the *caller* to
+inspect a delegated run's diff for unapproved deletions, stub/placeholder
+completions, out-of-scope changes, and cheating patterns (deleted, skipped, or
+weakened tests, swallowed exceptions, hard-coded returns).  That was prose in two rule
 files, so it was skipped at exactly the moments it mattered.  This script makes
 the *evidence collection* deterministic.
 
@@ -43,7 +43,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
@@ -295,7 +295,9 @@ def _read_untracked(
 def _parse_now(raw: str | None) -> datetime:
     """Parse --now, or read the clock exactly once."""
     if raw is None:
-        return datetime.now(tz=UTC)
+        return datetime.now(tz=timezone.utc)
+    if raw.endswith(("Z", "z")):  # Python 3.10 rejects a trailing Zulu suffix
+        raw = f"{raw[:-1]}+00:00"
     return datetime.fromisoformat(raw)
 
 

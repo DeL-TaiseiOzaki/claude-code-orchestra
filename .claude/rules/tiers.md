@@ -10,15 +10,21 @@ and referenced by skills, rules, and configuration.
 - **Selection criteria**: Default for all tasks unless escalation is needed.
 - **Permission boundary**: The active runtime's native permissions; changing
   the main agent must follow `.claude/docs/change_main.md`.
-- **Inputs**: User prompt, `AGENTS.md`, tier definitions, and relevant
-  product-native rules.
+- **Inputs**: User prompt, `.claude/rules/orchestration.md`, root `AGENTS.md`,
+  tier definitions, and relevant product-native rules.
 - **Outputs**: Direct edits, user-facing responses, delegation calls to other tiers.
 - **Default runtime**: Claude Code. The active runtime is recorded in
   `.claude/STATE.md`.
 - **Default executor models**: Claude models configured through
   `.claude/settings.json`.
 - **Peer CLI executor**: Antigravity (`.claude/skills/antigravity-system/`),
-  newest `neon` model at `high`; `--top` selects `carbon`.
+  newest `neon` model at `high`; `--top` selects `carbon`. It is reached
+  through `antigravity-delegate` → `cli_consult.py --cli antigravity
+  --read-only`, limited to human-facing report drafts, careful video reading,
+  and Japanese prose polishing. It returns text; the caller verifies and
+  integrates it, and the main agent alone writes the final reply. It never
+  takes Tier 2 work (design, planning, debugging, review) or Tier 3
+  arbitration.
 - **Tier-1 norm**: Implementation-work subagents run on Sonnet; research and
   large-scale analysis subagents stay on Opus (1M context window).
 
@@ -40,7 +46,8 @@ and referenced by skills, rules, and configuration.
 - **Model**: Newest model of the Codex plug-in's family `sol` at effort
   `xhigh`, resolved per call from `.claude/skills/codex-system/cli.json`;
   `--top` selects the top family `astra`.
-- **Guardrails**: See root `AGENTS.md` section "Guardrails (Completion Verification)".
+- **Guardrails**: See `.claude/rules/cli-contract.md` section "Guardrails
+  (Completion Verification)".
 
 ## Tier 3 -- `fable` (Rare Escalation / Final Authority)
 
@@ -63,7 +70,7 @@ and referenced by skills, rules, and configuration.
   other tier.
 - **Model**: Claude `fable-advisor` agent
   (`.claude/agents/fable-advisor.md`).
-- **Guardrails**: See root `AGENTS.md` section "Guardrails
+- **Guardrails**: See `.claude/rules/cli-contract.md` section "Guardrails
   (Completion Verification)". Fable's judgment is not self-certifying: a
   change it lands is verified like any other.
 

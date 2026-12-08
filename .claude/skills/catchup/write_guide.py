@@ -52,7 +52,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
@@ -321,12 +321,19 @@ def _build_parser() -> JsonArgumentParser:
     return parser
 
 
+def _parse_iso(raw: str) -> datetime:
+    """Parse an ISO 8601 value, accepting a trailing ``Z`` on Python 3.10."""
+    if raw.endswith(("Z", "z")):
+        raw = f"{raw[:-1]}+00:00"
+    return datetime.fromisoformat(raw)
+
+
 def main() -> int:
     args = _build_parser().parse_args()
     root = args.project_root
 
     try:
-        now = datetime.fromisoformat(args.now) if args.now else datetime.now(tz=UTC)
+        now = _parse_iso(args.now) if args.now else datetime.now(tz=timezone.utc)
     except ValueError as exc:
         _emit({"ok": False, "error": f"cannot parse '--now': {exc}", "artifacts": []})
         return EXIT_BAD_INPUT
