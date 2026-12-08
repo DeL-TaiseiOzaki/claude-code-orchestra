@@ -24,7 +24,10 @@
     "timeout_flag": "--print-timeout",
     "timeout_margin_sec": 15,
     "read_only_args": ["--mode", "plan"],
+    "settings_flag": "--settings",
+    "read_only_deny_rules": ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"],
     "write_args": [],
+    "add_dir_flag": "--add-dir",
     "model_flag": "--model",
     "resume_flag": null
   }

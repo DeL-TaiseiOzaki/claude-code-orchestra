@@ -10,12 +10,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -29,7 +30,7 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures" / "catalogs"
 CODEX_CATALOG = (FIXTURES / "codex_models.json").read_text(encoding="utf-8")
 CODEX_NO_ASTRA = (FIXTURES / "codex_models_no_astra.json").read_text(encoding="utf-8")
 AGY_CATALOG = (FIXTURES / "agy_models.txt").read_text(encoding="utf-8")
-NOW = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+NOW = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
 CODEX_LIVE = "codex debug models"
 CODEX_BUNDLED = "codex debug models --bundled"
 AGY_LIVE = "agy models"
@@ -206,6 +207,15 @@ def test_load_profile_with_antigravity_profile_maps_read_only_to_plan_mode() -> 
     # Assert
     assert profile.codex is None
     assert profile.headless.read_only_args == ("--mode", "plan")
+    assert profile.headless.settings_flag == "--settings"
+    assert profile.headless.read_only_deny_rules == (
+        "write_file(*)",
+        "command(*)",
+        "mcp(*)",
+        "read_url(*)",
+        "execute_url(*)",
+    )
+    assert profile.headless.add_dir_flag == "--add-dir"
     assert profile.headless.write_args == ()
     assert profile.headless.resume_flag is None
     assert profile.model_policy.effort_in_id is True
@@ -214,8 +224,6 @@ def test_load_profile_with_antigravity_profile_maps_read_only_to_plan_mode() -> 
 @pytest.mark.parametrize("skill_dir", ["codex-system", "antigravity-system"])
 def test_shipped_profile_with_any_value_has_no_version_literal(skill_dir: str) -> None:
     # Arrange
-    import re
-
     text = (SKILLS_DIR / skill_dir / "cli.json").read_text(encoding="utf-8")
 
     # Act / Assert
@@ -224,8 +232,6 @@ def test_shipped_profile_with_any_value_has_no_version_literal(skill_dir: str) -
 
 def test_module_source_with_any_line_has_no_version_literal() -> None:
     # Arrange
-    import re
-
     text = SCRIPT.read_text(encoding="utf-8")
 
     # Act / Assert
@@ -346,6 +352,56 @@ def test_load_profile_with_headless_flag_not_a_flag_raises(tmp_path: Path) -> No
 
     # Act / Assert
     with pytest.raises(mr.ProfileError, match="headless.model_flag"):
+        mr.load_profile(target)
+
+
+def test_load_profile_without_optional_headless_keys_disables_them(
+    tmp_path: Path,
+) -> None:
+    # Arrange
+    data = profile_data("antigravity-system")
+    for key in ("settings_flag", "read_only_deny_rules", "add_dir_flag"):
+        del data["headless"][key]
+    target = write_profile(tmp_path, "antigravity-system", data)
+
+    # Act
+    profile = mr.load_profile(target)
+
+    # Assert
+    assert profile.headless.settings_flag is None
+    assert profile.headless.read_only_deny_rules == ()
+    assert profile.headless.add_dir_flag is None
+    assert profile.headless.read_only_args == ("--mode", "plan")
+
+
+@pytest.mark.parametrize(
+    ("changes", "fragment"),
+    [
+        ({"settings_flag": KeyError}, "go together"),
+        ({"read_only_deny_rules": KeyError}, "go together"),
+        ({"settings_flag": None}, "go together"),
+        ({"read_only_args": None}, "needs a non-null headless.read_only_args"),
+        ({"read_only_deny_rules": []}, "must be a list of 1-16 rules"),
+        ({"read_only_deny_rules": "write_file(*)"}, "must be a list"),
+        ({"read_only_deny_rules": ["write_file"]}, "items must match"),
+        ({"read_only_deny_rules": ["Write_File(*)"]}, "items must match"),
+        ({"read_only_deny_rules": ["write_file(/etc/*)"]}, "items must match"),
+        ({"read_only_deny_rules": [7]}, "items must match"),
+        ({"settings_flag": "settings"}, "headless.settings_flag"),
+        ({"add_dir_flag": "add-dir"}, "headless.add_dir_flag"),
+    ],
+)
+def test_load_profile_with_invalid_optional_headless_keys_raises(
+    tmp_path: Path, changes: dict[str, object], fragment: str
+) -> None:
+    # Arrange
+    data = profile_data("antigravity-system")
+    for key, value in changes.items():
+        _mutate(data, ("headless", key), value)
+    target = write_profile(tmp_path, "antigravity-system", data)
+
+    # Act / Assert
+    with pytest.raises(mr.ProfileError, match=re.escape(fragment)):
         mr.load_profile(target)
 
 
@@ -1371,6 +1427,17 @@ def test_cli_with_now_past_ttl_refetches(tmp_path: Path) -> None:
     assert code == 0
     assert payload["catalog_source"] == "live"
     assert payload["model"] == "gemini-4-neon-high"
+
+
+@pytest.mark.parametrize("value", ["2026-12-02T10:00:00Z", "2026-12-02T10:00:00z"])
+def test_parse_now_with_zulu_suffix_returns_utc(value: str) -> None:
+    """Python 3.10's fromisoformat rejects "Z"; the resolver must not need 3.11."""
+    # Act
+    moment, error = mr.parse_now(value)
+
+    # Assert
+    assert error is None
+    assert moment == NOW
 
 
 @pytest.mark.parametrize(

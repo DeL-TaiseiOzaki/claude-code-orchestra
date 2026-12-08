@@ -30,12 +30,15 @@ swallowed. Both failure modes are worse than the split.
 |------|-------------|
 | `work-log-format.md` | Canonical work-log template for Agent Teams teammates (format doc, not a script). |
 | `workspace.py` | Resolve, create, and verify a skill's slug, team name, and artifact paths. Single source of truth for cross-phase naming. |
-| `codex_consult.py` | Invoke the Codex CLI safely: prompt from `--prompt-file`, stdin, or the label's default path; stdin closed; prompt, stdout, and stderr captured to `.claude/logs/codex/` under a collision-free stem; `--sandbox` defaults to the Codex plug-in profile's `danger-full-access` and is always sent explicitly; model and effort resolved per call from `codex-system/cli.json` (`--model`, `--family`, `--top`, `--effort`); full diagnostics as JSON. |
-| `cli_consult.py` | Invoke a peer CLI agent as a subagent under the same contract, unrestricted unless `--read-only`. Claude Code is built in; every other `--cli` is a plug-in profile (`.claude/skills/<cli>-system/cli.json`, e.g. Antigravity) with the same model flags (`--model`, `--family`, `--top`, `--effort`). Cross-CLI rules: root `AGENTS.md`. |
+| `codex_consult.py` | Invoke the Codex CLI safely: prompt from `--prompt-file`, stdin, or the label's default path; stdin closed; prompt, stdout, and stderr captured to `.claude/logs/codex/` under a collision-free stem; `--sandbox` defaults to the Codex plug-in profile's `danger-full-access` and is always sent explicitly; model and effort resolved per call from `codex-system/cli.json` (`--model`, `--family`, `--top`, `--effort`); every prompt carries the executor contract; full diagnostics as JSON. |
+| `cli_consult.py` | Invoke a peer CLI agent as a subagent under the same contract, unrestricted unless `--read-only` (Claude: `--permission-mode plan`; Antigravity: `--mode plan` plus session deny rules for `write_file`, `command`, `mcp`, `read_url`, and `execute_url` via `--settings`; a recorded edit fails a read-only plug-in run). Claude Code is built in; every other `--cli` is a plug-in profile (`.claude/skills/<cli>-system/cli.json`, e.g. Antigravity) with the same model flags (`--model`, `--family`, `--top`, `--effort`). `--add-dir DIR` (repeatable) adds an existing directory as an absolute path, reported as `add_dirs`. Antigravity runs report `session_id`, `status`, `denied_actions` (always a list), and `warnings`; a non-`SUCCESS`, empty, or unparseable envelope fails the call with the raw stdout saved. A composed prompt over the 128 KiB single-argv limit is refused with exit `1`. Cross-CLI rules: `.claude/rules/cli-contract.md`. |
+| `cli_args.py` | The `--cli-arg` passthrough rules `cli_consult.py` applies: access flags (`--settings` and `--mode` included), `--model`, wrapper-owned flags (prompt, output format, `--add-dir`, session, remote, and every flag the callee's spec emits, such as `--print-timeout`), `--log-file`, and a lone `--` are refused by exact name, so `--fallback-model` and `--effort` pass. Also checks a passthrough list offline. |
+| `executor_contract.py` / `executor_contract.md` | The callee-side contract both consult wrappers put before every prompt (role, response structure, handoff rules, context references), plus `ORCHESTRA_ROLE=executor` in the callee's environment. The caller's prompt stays byte-identical after the `=== DELEGATED TASK ===` delimiter and is never wrapped twice; the wrappers persist the composed prompt and report `executor_contract_sha`. A missing contract fails the call with exit `3`. Running the script reports the contract's hash. |
+| `agy_envelope.py` | Parse an Antigravity `--output-format json` envelope for `cli_consult.py`: fails closed on non-JSON, non-`SUCCESS`, or empty-`response` output, and turns `denied_actions`, soft-denial stderr, and deny-rule messages into warnings. Also re-checks a saved run offline (`--stdout-file`, `--stderr-file`). |
 | `model_resolver.py` | Resolve a CLI plug-in's version-free model policy (family, effort, top family) to the newest catalog id, with a TTL cache under `.claude/logs/model-cache/` that is refetched when the CLI executable changes, and an optional outdated-CLI warning (`model_policy.version_check`); imported by both consult wrappers; `--check-profiles` validates every `cli.json`. |
 | `edit_provenance.py` | Snapshot the repository's dirty set before a delegated run and diff it afterwards, so the consult wrappers can report the files the callee actually created, changed, or deleted — committed work included, pre-existing dirt excluded. |
 | `validate_doc.py` | Validate a markdown document (work log, lib doc, plan, brief, diagnosis, guide, checkpoint summary, PROGRESS, spike/bug report) against a named `## ` section contract; `--expect-files N` makes "nobody wrote one" a failure. |
-| `append_state_block.py` | Typed writers for `.claude/STATE.md`: `--type feature\|bug-fix\|project` appends a `## Current …` work block, `--type repository-identity` replaces the `## Repository Identity` body `/init` owns. Writer Safety Contract. |
+| `append_state_block.py` | Typed writers for `.claude/STATE.md`: `--type feature\|bug-fix\|project` appends a `## Current …` work block, `--type repository-identity` replaces the `## Repository Identity` body `/start-project` owns. Writer Safety Contract. |
 | `update_design.py` | Typed writers for `.claude/docs/DESIGN.md`: rows for Key Decisions, requirements, NFRs, tech choices, and agent roles, plus named section appends. Idempotent; `--require-change` makes a `no-op` exit `2`. Writer Safety Contract. |
 | `gather_diff.py` | Collect the review scope of a change — changed files, the full patch, and a lint snapshot of the changed Python files. Includes uncommitted work; an empty scope is `scope_empty: true` + exit `2`, never a clean review. |
 | `run_tests.py` | Run one test target and compare the observed outcome against `--expect fail\|pass`, so the TDD Red/Green invariant is an exit code. Distinguishes `failed` from `collection_error` and `no_tests_collected`. |
@@ -92,7 +95,8 @@ follow them too, so callers can handle all of them identically:
   or destroys a parallel run's evidence.
 - **`--now ISO8601`** on every script whose output embeds a date or a
   timestamp, defaulting to the real clock, parsed with
-  `datetime.fromisoformat`, unparseable → exit `1`. The clock is read **once
+  `datetime.fromisoformat` after a trailing `Z` is normalized to `+00:00`
+  (Python 3.10 rejects it), unparseable → exit `1`. The clock is read **once
   per run**, so a filename cannot disagree with the header inside it. Without an
   injected clock, timestamped output is untestable and time-derived dedup keys
   cannot be exercised at all. One documented exception:
@@ -125,7 +129,8 @@ follow them too, so callers can handle all of them identically:
   clear" — that single pattern produced a review of nothing reported as a clean
   review, and a validator that passed because no file existed to validate.
 - **Standard library only.** No third-party imports, so the scripts run wherever
-  `python3` does. A sibling module inside `_shared/` is not a third-party
+  `python3` does. A sibling module in the script's own directory (`_shared/`,
+  or a skill's folder such as `start-project/`) is not a third-party
   dependency and is allowed: Python puts a script's own directory on
   `sys.path`, so the portability this clause protects is unaffected, and the
   alternative — copying a helper into both consult wrappers — is exactly the
@@ -142,8 +147,9 @@ Exactly two clauses have a documented exception:
 | Exactly one JSON object on stdout | `checkpointing/checkpoint.py`'s success path prints a human-readable report | It generates files, and the report says what it wrote. `--json` gives callers the machine-readable form. |
 | Injectable clock `--now ISO8601` | `update-lib-docs/lib_inventory.py` keeps `--today YYYY-MM-DD` | It stamps nothing; the date is an *input* it compares against, and the strict format is pinned by its tests. |
 
-**A third carve-out requires a `TEMPLATE_DESIGN_LOG.md` entry**, in the same
-commit, naming the clause, the script, and the failure mode the exception does
+**A third carve-out requires an entry in the template repository's design
+log** (`TEMPLATE_DESIGN_LOG.md`, which is not installed downstream), in the
+same commit, naming the clause, the script, and the failure mode the exception does
 not reintroduce. This is not ceremony: the `--project-root` exemption for the two
 shell scripts was justified in this file by a rationale that was simply untrue of
 a sibling shell script, and that undocumented-in-substance carve-out is what kept
@@ -178,14 +184,17 @@ field at all.
 `append_state_block.py`, `update_design.py`, `checkpointing/checkpoint.py`
 (root `PROGRESS.md` and the `## Progress Tracker` link),
 `checkpointing/refresh_guard.py --mode apply` (compacted `.claude/STATE.md`),
-and `catchup/write_guide.py` (root `GUIDE.md`) mutate documents that the user
-owns, so they add four guarantees on top of the shared contract:
+`catchup/write_guide.py` (root `GUIDE.md`), and
+`start-project/write_agents_md.py` (root `AGENTS.md`, `--expect-hash` pinning
+the reviewed content) mutate documents that the user owns, so they add four
+guarantees on top of the shared contract:
 
 - **Structured input from a file, never prose from argv.** `--input <file>` holds
-  typed JSON for `append_state_block.py`, `update_design.py`, and
-  `write_guide.py`; `checkpoint.py` takes the agent-written summary as
-  `--summary-file` and validates it against the `checkpoint-summary` contract
-  before embedding it; `refresh_guard.py` applies the candidate it composed.
+  typed JSON for `append_state_block.py`, `update_design.py`,
+  `write_guide.py`, and `write_agents_md.py`; `checkpoint.py` takes the
+  agent-written summary as `--summary-file` and validates it against the
+  `checkpoint-summary` contract before embedding it; `refresh_guard.py`
+  applies the candidate it composed.
 - **Dry-run by default**: without `--apply`, produces a preview file under
   `.claude/logs/` and changes nothing.
 - **Atomic replace** on `--apply`: writes to a temp file in the same directory,
@@ -197,5 +206,5 @@ owns, so they add four guarantees on top of the shared contract:
 
 Writing a user-owned document by hand with Edit/Write instead of through one of
 these writers skips all four guarantees at once. That is why the destructive
-steps of `/checkpointing` and `/catchup` are scripts now rather than prose plus
-an approval prompt.
+steps of `/checkpointing`, `/catchup`, and `/start-project` are scripts now
+rather than prose plus an approval prompt.

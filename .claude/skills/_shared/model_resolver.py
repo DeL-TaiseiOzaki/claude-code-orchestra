@@ -58,7 +58,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -73,6 +73,8 @@ VERSION_TOKEN_RE = re.compile(r"\d{1,6}(?:\.\d{1,6}){0,5}")
 EXECUTABLE_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 ARG_RE = re.compile(r"[A-Za-z0-9._=-]{1,64}")
 FLAG_RE = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,61}")
+# A session deny rule such as "write_file(*)": one tool, every argument.
+DENY_RULE_RE = re.compile(r"[a-z_]{1,32}\(\*\)")
 DOTTED_KEY_RE = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 # A scoped npm package name such as "@scope/name": argv only, never a shell.
 PACKAGE_ARG_RE = re.compile(r"@[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
@@ -155,6 +157,9 @@ HEADLESS_KEYS = (
     "model_flag",
     "resume_flag",
 )
+# Absent means "not supported", exactly as before these keys existed.
+HEADLESS_OPTIONAL_KEYS = ("settings_flag", "read_only_deny_rules", "add_dir_flag")
+MAX_DENY_RULES = 16
 MAX_PROFILE_BYTES = 65_536
 MAX_CATALOG_COMMANDS = 3
 MAX_COMMAND_TIMEOUT_SEC = 120
@@ -277,6 +282,24 @@ class HeadlessOptions:
     write_args: tuple[str, ...]
     model_flag: str | None
     resume_flag: str | None
+    # Read-only runs also send `settings_flag` with these session deny rules.
+    settings_flag: str | None = None
+    read_only_deny_rules: tuple[str, ...] = ()
+    add_dir_flag: str | None = None
+
+    def flag_tokens(self) -> tuple[str | None, ...]:
+        """Every argv token this spec can emit that may be a flag."""
+        return (
+            self.prompt_flag,
+            self.timeout_flag,
+            self.model_flag,
+            self.resume_flag,
+            self.settings_flag,
+            self.add_dir_flag,
+            *self.output_args,
+            *(self.read_only_args or ()),
+            *self.write_args,
+        )
 
 
 @dataclass(frozen=True)
@@ -587,9 +610,32 @@ def _parse_codex_options(raw: dict[str, Any], where: str) -> CodexOptions:
     )
 
 
+def _parse_deny_rules(
+    raw: dict[str, Any], where: str, prefix: str, read_only_args: object
+) -> tuple[str | None, tuple[str, ...]]:
+    """``(settings_flag, read_only_deny_rules)``: both present or both absent."""
+    key = "read_only_deny_rules"
+    has_flag = raw.get("settings_flag") is not None
+    if has_flag != (key in raw):
+        _fail(where, f"{prefix}{key}", "and headless.settings_flag go together")
+    if not has_flag:
+        return None, ()
+    if read_only_args is None:
+        _fail(where, f"{prefix}{key}", "needs a non-null headless.read_only_args")
+    rules = raw[key]
+    if not isinstance(rules, list) or not 1 <= len(rules) <= MAX_DENY_RULES:
+        _fail(where, f"{prefix}{key}", f"must be a list of 1-{MAX_DENY_RULES} rules")
+    for rule in rules:
+        if not isinstance(rule, str) or not DENY_RULE_RE.fullmatch(rule):
+            _fail(where, f"{prefix}{key}", f"items must match {DENY_RULE_RE.pattern}")
+    return _get_flag(raw, "settings_flag", where, prefix), tuple(rules)
+
+
 def _parse_headless_options(raw: dict[str, Any], where: str) -> HeadlessOptions:
     prefix = "headless."
-    _check_keys(raw, where, prefix, HEADLESS_KEYS)
+    _check_keys(raw, where, prefix, HEADLESS_KEYS, HEADLESS_OPTIONAL_KEYS)
+    read_only_args = _get_args(raw, "read_only_args", where, prefix, nullable=True)
+    settings_flag, deny_rules = _parse_deny_rules(raw, where, prefix, read_only_args)
     return HeadlessOptions(
         prompt_flag=_get_str(raw, "prompt_flag", where, prefix, FLAG_RE),
         output_args=_get_args(raw, "output_args", where, prefix) or (),
@@ -598,10 +644,15 @@ def _parse_headless_options(raw: dict[str, Any], where: str) -> HeadlessOptions:
         timeout_margin_sec=_get_int(
             raw, "timeout_margin_sec", where, prefix, 0, MAX_TIMEOUT_MARGIN_SEC
         ),
-        read_only_args=_get_args(raw, "read_only_args", where, prefix, nullable=True),
+        read_only_args=read_only_args,
         write_args=_get_args(raw, "write_args", where, prefix) or (),
         model_flag=_get_flag(raw, "model_flag", where, prefix),
         resume_flag=_get_flag(raw, "resume_flag", where, prefix),
+        settings_flag=settings_flag,
+        read_only_deny_rules=deny_rules,
+        add_dir_flag=_get_flag(raw, "add_dir_flag", where, prefix)
+        if "add_dir_flag" in raw
+        else None,
     )
 
 
@@ -1051,8 +1102,8 @@ def _cached_version(value: object) -> str | None:
 def _as_utc(moment: datetime) -> datetime:
     """A naive datetime is taken to be UTC."""
     if moment.tzinfo is None:
-        return moment.replace(tzinfo=UTC)
-    return moment.astimezone(UTC)
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
 
 
 def cache_path(project_root: Path, cli: str) -> Path:
@@ -1421,9 +1472,11 @@ class JsonArgumentParser(argparse.ArgumentParser):
 def parse_now(value: str | None) -> tuple[datetime | None, str | None]:
     """Resolve the run's single clock reading, honouring ``--now``."""
     if value is None:
-        return datetime.now(tz=UTC), None
+        return datetime.now(tz=timezone.utc), None
+    # Python 3.10's fromisoformat rejects the "Z" designator that 3.11 accepts.
+    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
-        return _as_utc(datetime.fromisoformat(value)), None
+        return _as_utc(datetime.fromisoformat(normalized)), None
     except ValueError:
         return None, f"--now must be an ISO 8601 timestamp, got {value!r}"
 

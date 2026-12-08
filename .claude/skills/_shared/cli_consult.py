@@ -24,10 +24,14 @@ so it keeps its own wrapper and there is exactly one implementation per callee.
 
 Access is unrestricted unless ``--read-only`` is passed, mapped onto each
 CLI's native flag (claude ``--permission-mode plan``, a plug-in's
-``read_only_args``; Antigravity ``--mode plan``), so the granted access is
-visible in the call. A plug-in without ``read_only_args`` refuses the flag.
-A plug-in's read-only mode can be a policy rather than a sandbox, so a
-read-only plug-in run that recorded edits fails the call.
+``read_only_args`` plus, when the profile declares them, session deny rules
+sent through its ``settings_flag``; Antigravity ``--mode plan --settings
+<json>``), so the granted access is visible in the call. A plug-in without
+``read_only_args`` refuses the flag. A plug-in's read-only mode can be a policy
+rather than a sandbox, so a read-only plug-in run that recorded edits fails
+the call. ``--add-dir DIR`` (repeatable) adds an existing directory, such as
+media outside the repository, to the callee's workspace as an absolute path.
+``--cli-arg`` passthrough is screened by ``cli_args.py``.
 
 Because the default is unrestricted, every run is bracketed by an
 ``edit_provenance`` snapshot and the resulting ``edits`` object names the
@@ -35,16 +39,25 @@ files the callee actually created, changed, or deleted, including files it
 committed. With ``caller`` and ``label`` alongside it, a change in the tree
 can be traced back to the subagent that asked for it.
 
-A JSON envelope is parsed for its answer: a plug-in whose envelope reports a
-status other than ``SUCCESS`` fails the call, and actions the callee refused
-are reported as ``denied_actions`` plus a warning (a refusal alone does not
-fail the call). The prompt that was actually sent is always persisted next to
-the response (``{stem}.prompt.md``), so a consult stays diagnosable.
+Every prompt is sent as a delegated-executor prompt: ``executor_contract.py``
+puts ``executor_contract.md`` before the caller's prompt and sets
+``ORCHESTRA_ROLE=executor`` in the callee's environment; the payload names the
+contract's ``executor_contract_sha``. The composed prompt that was actually
+sent is always persisted next to the response (``{stem}.prompt.md``), so a
+consult stays diagnosable; one over Linux's single-argument limit (128 KiB) is
+refused before anything runs.
+
+A JSON envelope is parsed for its answer (``agy_envelope.py``): a plug-in
+whose envelope is not JSON, reports a status other than ``SUCCESS``, or
+carries an empty answer fails the call with the raw stdout saved, and actions
+the callee refused are reported as ``denied_actions`` plus a warning (a
+refusal alone does not fail the call).
 
 Usage:
     python3 cli_consult.py --cli claude --prompt-file p.txt --label design-review
     echo "Objective: ..." | python3 cli_consult.py --cli antigravity --prompt-stdin
-    python3 cli_consult.py --cli antigravity --prompt-file p.txt --read-only
+    python3 cli_consult.py --cli antigravity --prompt-file p.txt --read-only \
+        --add-dir /abs/path/to/media
     python3 cli_consult.py --cli antigravity --prompt-file p.txt --top
     python3 cli_consult.py --cli claude --prompt-file p.txt --caller feature-lead
     python3 cli_consult.py --cli claude --prompt-file p.txt \
@@ -53,13 +66,16 @@ Usage:
 Exit codes:
     0  the callee CLI exited 0, did not report an error, and its output was
        saved and verified
-    1  bad args (missing/both prompt sources, unreadable prompt file, bad --cwd,
-       unparseable --now, rejected passthrough argument, unknown --cli, flag
-       unsupported by the chosen CLI, conflicting model flags)
+    1  bad args (missing/both prompt sources, unreadable prompt file, bad --cwd
+       or --add-dir, unparseable --now, rejected passthrough argument, unknown
+       --cli, flag unsupported by the chosen CLI, conflicting model flags, a
+       composed prompt over the single-argv limit)
     2  the callee CLI is not on PATH, or its plug-in profile is invalid
-    3  the callee CLI failed, reported an error or a non-SUCCESS status, timed
-       out, violated --read-only, an explicit --family could not be resolved,
-       or a log file could not be written, created, or verified
+    3  the callee CLI could not be started, failed, reported an error, a
+       non-SUCCESS status or an empty response, timed out, violated
+       --read-only, an explicit --family could not be resolved, the executor
+       contract is unreadable, or a log file could not be written, created,
+       or verified
 """
 
 import argparse
@@ -70,11 +86,14 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
+import agy_envelope
+import cli_args
 import edit_provenance
+import executor_contract
 import model_resolver
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -83,8 +102,6 @@ DEFAULT_TIMEOUT = 900
 LABEL_RE = re.compile(r"^[a-z0-9-]+$")
 BUILTIN_CLI = "claude"
 AGY_JSON_PARSER = "agy-json"
-SUCCESS_STATUS = "SUCCESS"
-MAX_DENIED_ACTIONS = 100
 MIN_PRINT_TIMEOUT_SEC = 1
 
 # The built-in callee. `read_only` / `write` are the native permission flags
@@ -98,29 +115,10 @@ CLI_SPECS: dict[str, dict] = {
         "write": ["--permission-mode", "bypassPermissions"],
         "model_flag": "--model",
         "resume_flag": "--resume",
+        "add_dir_flag": "--add-dir",
         "install_hint": "install with `npm install -g @anthropic-ai/claude-code`",
     },
 }
-
-# Passthrough arguments are forwarded verbatim, so the flags that decide what
-# the callee may touch are refused: the wrapper's own access flag must stay the
-# single visible statement of access, not something a passthrough can quietly
-# contradict. `mode` and `output-format` are owned by the wrapper too (the
-# access mapping and the envelope parser depend on them); matching is by
-# substring, so `mode` also refuses `--model` (use the wrapper's `--model`).
-CLI_ARG_DENYLIST = (
-    "permission-mode",
-    "approval-mode",
-    "allowedtools",
-    "allowed-tools",
-    "disallowedtools",
-    "disallowed-tools",
-    "yolo",
-    "sandbox",
-    "dangerously",
-    "mode",
-    "output-format",
-)
 
 EXIT_OK = 0
 EXIT_BAD_ARGS = 1
@@ -180,9 +178,11 @@ def parse_now(value: str | None) -> tuple[datetime | None, str | None]:
     payload agrees, and so a test can pin the log names it then inspects.
     """
     if value is None:
-        return datetime.now(tz=UTC), None
+        return datetime.now(tz=timezone.utc), None
+    # Python 3.10's fromisoformat rejects the "Z" designator that 3.11 accepts.
+    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
-        return datetime.fromisoformat(value), None
+        return datetime.fromisoformat(normalized), None
     except ValueError:
         return None, f"--now must be an ISO 8601 timestamp, got {value!r}"
 
@@ -257,36 +257,6 @@ def reserve_log_stem(
     )
 
 
-def validate_cli_args(cli_args: list[str]) -> str | None:
-    """Return an error message if any ``--cli-arg`` passthrough is unusable.
-
-    Non-flag entries are flag *values* (``--cli-arg --max-turns --cli-arg 8``)
-    and pass through untouched: each is its own argv element, never shell-
-    expanded. Only flags are screened, against the denylist.
-    """
-    for raw in cli_args:
-        if not raw.startswith("-"):
-            continue
-        stripped = raw.lstrip("-").split("=", 1)[0].lower()
-        if not any(denied in stripped for denied in CLI_ARG_DENYLIST):
-            continue
-        if stripped.startswith("model"):
-            return (
-                f"--cli-arg {raw!r} is refused: use the wrapper's --model, "
-                "--family or --top so the model choice is reported"
-            )
-        if stripped == "output-format":
-            return (
-                f"--cli-arg {raw!r} is refused: the wrapper owns the output "
-                "format it parses"
-            )
-        return (
-            f"--cli-arg {raw!r} is refused: use --read-only (or its "
-            "absence) so the granted access stays visible in the call"
-        )
-    return None
-
-
 def extract_claude_result(stdout_text: str) -> tuple[str, str | None, bool]:
     """Split ``claude -p --output-format json`` stdout into usable parts.
 
@@ -309,47 +279,6 @@ def extract_claude_result(stdout_text: str) -> tuple[str, str | None, bool]:
         text,
         session_id if isinstance(session_id, str) else None,
         bool(payload.get("is_error")),
-    )
-
-
-def extract_agy_result(
-    stdout_text: str,
-) -> tuple[str, str | None, str | None, list[dict[str, str]], bool]:
-    """Split an ``agy -p ... --output-format json`` envelope into usable parts.
-
-    Returns ``(response_text, session_id, status, denied_actions, parsed)``.
-    ``response`` is the answer (it may be empty when the turn ended at a
-    refused action), ``conversation_id`` the session id, and
-    ``denied_actions`` the actions the CLI refused. Stdout that is not a JSON
-    object is returned verbatim with ``parsed=False`` so the caller can fail
-    the run instead of reporting an empty answer.
-    """
-    try:
-        payload = json.loads(stdout_text)
-    except (json.JSONDecodeError, RecursionError):
-        return stdout_text, None, None, [], False
-    if not isinstance(payload, dict):
-        return stdout_text, None, None, [], False
-    response = payload.get("response")
-    session_id = payload.get("conversation_id")
-    status = payload.get("status")
-    raw_denied = payload.get("denied_actions") or []
-    if not isinstance(raw_denied, list):
-        raw_denied = []
-    denied = [
-        {
-            "action": str(item.get("action", "")),
-            "display_name": str(item.get("display_name", "")),
-        }
-        for item in raw_denied
-        if isinstance(item, dict)
-    ][:MAX_DENIED_ACTIONS]
-    return (
-        response if isinstance(response, str) else stdout_text,
-        session_id if isinstance(session_id, str) else None,
-        status if isinstance(status, str) else None,
-        denied,
-        True,
     )
 
 
@@ -442,22 +371,37 @@ def check_model_flags(
     return None
 
 
+def owned_flags(profile: model_resolver.Profile | None) -> frozenset[str]:
+    """Flag names the callee's argv spec emits, refused as passthrough."""
+    if profile is None:
+        spec = CLI_SPECS[BUILTIN_CLI]
+        tokens = [*spec["base"], *spec["read_only"], *spec["write"]]
+        tokens += [spec["model_flag"], spec["resume_flag"], spec["add_dir_flag"]]
+        return cli_args.flag_names(tokens)
+    headless = profile.headless
+    return cli_args.flag_names(headless.flag_tokens() if headless else ())
+
+
 def build_claude_argv(
     prompt: str,
     *,
     read_only: bool,
     model: str | None,
+    add_dirs: list[str],
     resume: str | None,
-    cli_args: list[str],
+    passthrough: list[str],
 ) -> list[str]:
     """Argv for the built-in claude callee; the prompt is the final element."""
     spec = CLI_SPECS[BUILTIN_CLI]
     argv = [*spec["base"], *(spec["read_only"] if read_only else spec["write"])]
     if model is not None:
         argv.extend([spec["model_flag"], model])
+    # Attached form: claude's --add-dir is variadic and would otherwise
+    # swallow the positional prompt as one more directory.
+    argv.extend(f"{spec['add_dir_flag']}={directory}" for directory in add_dirs)
     if resume is not None:
         argv.extend([spec["resume_flag"], resume])
-    argv.extend(cli_args)
+    argv.extend(passthrough)
     argv.append(prompt)
     return argv
 
@@ -469,14 +413,16 @@ def build_headless_argv(
     timeout: int,
     read_only: bool,
     model: str | None,
-    cli_args: list[str],
+    add_dirs: list[str],
+    passthrough: list[str],
 ) -> list[str]:
     """Argv for a plug-in callee, in the profile's headless shape.
 
     The prompt is the value of the prompt flag, so it comes immediately after
     it; every other flag follows. The CLI's own print timeout is set below the
     wrapper's deadline so the CLI can end the turn and still print its
-    envelope before the wrapper kills it.
+    envelope before the wrapper kills it. A read-only run adds the profile's
+    session deny rules as one JSON settings argument.
     """
     options = profile.headless
     if options is None:
@@ -486,9 +432,13 @@ def build_headless_argv(
         print_timeout = max(MIN_PRINT_TIMEOUT_SEC, timeout - options.timeout_margin_sec)
         argv.extend([options.timeout_flag, f"{print_timeout}s"])
     argv.extend((options.read_only_args or ()) if read_only else options.write_args)
+    if read_only and options.settings_flag is not None:
+        deny = {"permissions": {"deny": list(options.read_only_deny_rules)}}
+        argv.extend([options.settings_flag, json.dumps(deny, separators=(",", ":"))])
+    argv.extend(f"{options.add_dir_flag}={directory}" for directory in add_dirs)
     if model is not None and options.model_flag is not None:
         argv.extend([options.model_flag, model])
-    argv.extend(cli_args)
+    argv.extend(passthrough)
     return argv
 
 
@@ -500,11 +450,6 @@ def _read_only_violation(edits: dict) -> str | None:
         f"read-only run recorded edits to {edits['files_total']} file(s); "
         "plan mode is a policy, not a sandbox"
     )
-
-
-def _denied_warning(cli: str, denied: list[dict[str, str]]) -> str:
-    names = ", ".join(item["display_name"] or item["action"] for item in denied)
-    return f"{cli} refused {len(denied)} action(s): {names}"
 
 
 def _build_parser() -> JsonArgumentParser:
@@ -537,8 +482,22 @@ def _build_parser() -> JsonArgumentParser:
         help=(
             "Deny the callee write access (default: unrestricted), mapped to "
             "its native flag (claude: --permission-mode plan; antigravity: "
-            "--mode plan). A plug-in without a read-only mapping refuses the "
-            "flag; a plug-in read-only run that records edits fails."
+            "--mode plan plus session deny rules for write_file, command, mcp, "
+            "read_url and execute_url via --settings). A plug-in without a "
+            "read-only mapping refuses the flag; a plug-in read-only run that "
+            "records edits fails."
+        ),
+    )
+    parser.add_argument(
+        "--add-dir",
+        action="append",
+        default=[],
+        type=Path,
+        metavar="DIR",
+        help=(
+            "Add an existing directory to the callee's workspace for this run "
+            "(repeatable), e.g. media outside the repository. Sent as an "
+            "absolute path in the attached form --add-dir=<dir>."
         ),
     )
     parser.add_argument(
@@ -598,8 +557,10 @@ def _build_parser() -> JsonArgumentParser:
         help=(
             "Forward one extra argument to the callee (repeatable). A value "
             "starting with '-' must use the '=' form, which argparse can "
-            "read: --cli-arg=--max-turns --cli-arg 8. Permission, sandbox, "
-            "mode, model and output-format flags are refused."
+            "read: --cli-arg=--max-turns --cli-arg 8. Access flags "
+            "(permission, sandbox, --mode, --settings), --model, flags the "
+            "wrapper sets itself (prompt, output format, --add-dir, session, "
+            "the callee's own timeout), --log-file and a lone -- are refused."
         ),
     )
     parser.add_argument(
@@ -642,11 +603,12 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         _emit({"ok": False, "error": f"--cwd is not a directory: {args.cwd}"})
         return EXIT_BAD_ARGS
 
-    # --- Validate passthrough arguments ---
-    cli_arg_error = validate_cli_args(args.cli_arg)
-    if cli_arg_error:
-        _emit({"ok": False, "error": cli_arg_error})
-        return EXIT_BAD_ARGS
+    # --- Validate --add-dir; absolute, so the callee's cwd cannot reinterpret it ---
+    for directory in args.add_dir:
+        if not directory.is_dir():
+            _emit({"ok": False, "error": f"--add-dir is not a directory: {directory}"})
+            return EXIT_BAD_ARGS
+    add_dirs = [str(directory.resolve()) for directory in args.add_dir]
 
     # --- Resolve the run's single clock reading ---
     now, now_error = parse_now(args.now)
@@ -664,6 +626,19 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     else:
         prompt = sys.stdin.read()
 
+    # --- The callee must know it is a delegated executor, not the main agent ---
+    try:
+        prompt, contract_sha = executor_contract.prepare_prompt(prompt)
+    except executor_contract.ContractError as exc:
+        _emit({"ok": False, "cli": args.cli, "error": str(exc), "artifacts": []})
+        return EXIT_FAILED
+    # The prompt is its own argv element for every callee; exec would reject
+    # it with E2BIG, so refuse it before anything is spent on it.
+    oversized_error = executor_contract.oversized_argv_error([prompt])
+    if oversized_error:
+        _emit({"ok": False, "cli": args.cli, "error": oversized_error})
+        return EXIT_BAD_ARGS
+
     # --- Resolve the callee: built-in claude or a plug-in profile ---
     profile: model_resolver.Profile | None = None
     if args.cli != BUILTIN_CLI:
@@ -676,7 +651,7 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     if profile is None:
         spec = CLI_SPECS[BUILTIN_CLI]
         executable, install_hint = spec["base"][0], spec["install_hint"]
-        resume_supported, read_only_supported = True, True
+        resume_supported, read_only_supported, add_dir_supported = True, True, True
     else:
         headless = profile.headless
         executable, install_hint = profile.executable, profile.install_hint
@@ -684,16 +659,24 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         read_only_supported = (
             headless is not None and headless.read_only_args is not None
         )
+        add_dir_supported = headless is not None and headless.add_dir_flag is not None
+
+    # --- Validate passthrough arguments against what this callee's argv owns ---
+    cli_arg_error = cli_args.validate_cli_args(args.cli_arg, owned_flags(profile))
+    if cli_arg_error:
+        _emit({"ok": False, "cli": args.cli, "error": cli_arg_error})
+        return EXIT_BAD_ARGS
 
     # --- Reject flags the chosen callee has no equivalent for ---
-    if args.resume is not None and not resume_supported:
-        _emit(
-            {
-                "ok": False,
-                "error": f"--resume is not supported for --cli {args.cli}",
-            }
-        )
-        return EXIT_BAD_ARGS
+    for flag, used, supported in (
+        ("--resume", args.resume is not None, resume_supported),
+        ("--add-dir", bool(add_dirs), add_dir_supported),
+    ):
+        if used and not supported:
+            _emit(
+                {"ok": False, "error": f"{flag} is not supported for --cli {args.cli}"}
+            )
+            return EXIT_BAD_ARGS
 
     # Refusing is the honest answer: silently running unrestricted under a
     # flag that says read-only would make the call itself a lie about the
@@ -721,7 +704,10 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     caller = args.caller or os.environ.get("ORCHESTRA_CALLER") or None
 
     # --- the callee must be resolvable on PATH before we attempt to run it ---
-    if shutil.which(executable) is None:
+    # The resolved path is what runs: exec's own PATH walk would skip an entry
+    # it cannot execute and silently start a later same-named binary.
+    resolved_executable = shutil.which(executable)
+    if resolved_executable is None:
         _emit(_not_found_report(args.cli, install_hint, args.model, write_access))
         return EXIT_NOT_FOUND
 
@@ -810,8 +796,9 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             prompt,
             read_only=args.read_only,
             model=model,
+            add_dirs=add_dirs,
             resume=args.resume,
-            cli_args=args.cli_arg,
+            passthrough=args.cli_arg,
         )
     else:
         argv = build_headless_argv(
@@ -820,11 +807,13 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             timeout=args.timeout,
             read_only=args.read_only,
             model=model,
-            cli_args=args.cli_arg,
+            add_dirs=add_dirs,
+            passthrough=args.cli_arg,
         )
 
     timed_out = False
     timeout_error: str | None = None
+    start_error: str | None = None
     stdout_text = ""
     stderr_text = ""
     exit_code: int | None = None
@@ -838,11 +827,13 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     try:
         result = subprocess.run(
             argv,
+            executable=resolved_executable,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=args.timeout,
             cwd=cwd,
+            env=executor_contract.executor_env(),
         )
         stdout_text = result.stdout
         stderr_text = result.stderr
@@ -857,6 +848,10 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         # above and this call, or the resolved entry was not executable.
         _emit(_not_found_report(args.cli, install_hint, model, write_access))
         return EXIT_NOT_FOUND
+    except OSError as exc:
+        # exec itself failed (not executable, exec format error, E2BIG from
+        # the total argv + environment size): a JSON error, never a traceback.
+        start_error = f"cannot start {args.cli}: {exc}"
     duration_sec = round(time.monotonic() - start, 3)
     edits = edit_provenance.edits_since(project_root, before_snapshot)
 
@@ -867,23 +862,20 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     envelope_error: str | None = None
     read_only_error: str | None = None
     response_text = stdout_text
-    if profile is None and not timed_out:
+    ran = not timed_out and start_error is None
+    if profile is None and ran:
         response_text, session_id, reported_error = extract_claude_result(stdout_text)
         if reported_error:
             claude_envelope_error = (
                 f"{args.cli} reported an error in its result envelope"
             )
     elif profile is not None and profile.headless is not None:
-        if profile.headless.output_parser == AGY_JSON_PARSER and not timed_out:
-            response_text, session_id, status, denied_actions, parsed = (
-                extract_agy_result(stdout_text)
-            )
-            if not parsed:
-                envelope_error = f"{args.cli} did not return a JSON envelope"
-            elif status != SUCCESS_STATUS:
-                envelope_error = f"{args.cli} reported status {status or 'missing'}"
-        if denied_actions:
-            warnings.append(_denied_warning(args.cli, denied_actions))
+        if profile.headless.output_parser == AGY_JSON_PARSER and ran:
+            agy_run = agy_envelope.read_agy_run(args.cli, stdout_text, stderr_text)
+            response_text, session_id = agy_run.response, agy_run.session_id
+            status, denied_actions = agy_run.status, agy_run.denied_actions
+            envelope_error = agy_run.error
+            warnings.extend(agy_run.warnings)
         if args.read_only:
             read_only_error = _read_only_violation(edits)
             if not edits.get("tracked"):
@@ -923,6 +915,7 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             reason
             for reason in (
                 timeout_error,
+                start_error,
                 claude_envelope_error,
                 exit_error,
                 envelope_error,
@@ -947,6 +940,8 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             "label": args.label,
             "write_access": write_access,
             "access_mode": access_mode,
+            "executor_contract_sha": contract_sha,
+            "add_dirs": add_dirs,
             "edits": edits,
             "session_id": session_id,
             "status": status,

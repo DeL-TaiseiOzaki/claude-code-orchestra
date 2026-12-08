@@ -5,23 +5,58 @@ wrapper's real argv, access mapping, and JSON contract are exercised without
 any CLI installed. Plug-in callees are discovered under `--project-root`, so
 every Antigravity test copies the real plug-in profile into its fixture root;
 the fake `agy` answers `agy models` from the shared catalog fixture and print
-mode with a JSON envelope.
+mode with a JSON envelope. Every prompt reaches the callee composed with the
+executor contract, so argv assertions compare against `composed(...)`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".claude" / "skills" / "_shared" / "cli_consult.py"
 AGY_CATALOG = REPO_ROOT / "tests" / "fixtures" / "catalogs" / "agy_models.txt"
 NOW = "2026-12-02T10:00:00+00:00"
+EXECUTOR_CONTRACT = (
+    REPO_ROOT / ".claude" / "skills" / "_shared" / "executor_contract.md"
+).read_text(encoding="utf-8")
+# What `--read-only` sends with --settings: the profile's session deny rules.
+READ_ONLY_SETTINGS = json.dumps(
+    {
+        "permissions": {
+            "deny": [
+                "write_file(*)",
+                "command(*)",
+                "mcp(*)",
+                "read_url(*)",
+                "execute_url(*)",
+            ]
+        }
+    },
+    separators=(",", ":"),
+)
+
+
+def composed(prompt: str) -> str:
+    """What the wrapper must send: the executor contract, the delimiter, then
+    the caller's prompt byte for byte. Built from the asset file directly, not
+    from the module under test."""
+    return f"{EXECUTOR_CONTRACT.rstrip()}\n\n=== DELEGATED TASK ===\n\n{prompt}"
+
+
+# Linux MAX_ARG_STRLEN (131072) minus the NUL terminator.
+MAX_ARG_BYTES = 131_071
+# The limit applies to the composed prompt, so the contract counts against it.
+CONTRACT_OVERHEAD = len(composed("").encode("utf-8"))
 
 
 def install_profile(root: Path, plugin_dir: str) -> Path:
@@ -33,16 +68,24 @@ def install_profile(root: Path, plugin_dir: str) -> Path:
 
 
 def install_custom_profile(
-    root: Path, plugin_dir: str, *, cli: str, headless: dict[str, object]
+    root: Path,
+    plugin_dir: str,
+    *,
+    cli: str,
+    headless: dict[str, object],
+    without: tuple[str, ...] = (),
 ) -> Path:
     """Install a variant of the antigravity profile under another `cli` id,
-    with *headless* merged into its ``headless`` section."""
+    with *headless* merged into its ``headless`` section and the optional
+    headless keys named in *without* removed."""
     raw = json.loads(
         (REPO_ROOT / ".claude/skills/antigravity-system/cli.json").read_text(
             encoding="utf-8"
         )
     )
-    profile = {**raw, "cli": cli, "headless": {**raw["headless"], **headless}}
+    merged = {**raw["headless"], **headless}
+    kept = {key: value for key, value in merged.items() if key not in without}
+    profile = {**raw, "cli": cli, "headless": kept}
     target = root / ".claude" / "skills" / plugin_dir / "cli.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(profile), encoding="utf-8")
@@ -80,6 +123,7 @@ def write_fake_agy(
     models_log: Path | None = None,
     catalog_exit: int = 0,
     append_to: Path | None = None,
+    env_log: Path | None = None,
 ) -> Path:
     """Write a fake `agy`: `agy models` prints the catalog fixture (or fails
     with *catalog_exit*); any other call is print mode and prints *stdout*
@@ -106,6 +150,11 @@ def write_fake_agy(
         "if argv_log:",
         "    with open(argv_log, 'w', encoding='utf-8') as f:",
         "        json.dump(sys.argv, f)",
+        f"env_log = {json.dumps(str(env_log) if env_log else '')}",
+        "if env_log:",
+        "    import os",
+        "    with open(env_log, 'w', encoding='utf-8') as f:",
+        "        json.dump({'ORCHESTRA_ROLE': os.environ.get('ORCHESTRA_ROLE')}, f)",
         f"append_to = {json.dumps(str(append_to) if append_to else '')}",
         "if append_to:",
         "    with open(append_to, 'a', encoding='utf-8') as f:",
@@ -169,6 +218,7 @@ def write_fake_cli(
     stderr: str = "",
     sleep: float = 0.0,
     argv_log: Path | None = None,
+    env_log: Path | None = None,
 ) -> Path:
     """Write a fake CLI executable named *name* into *bin_dir*.
 
@@ -185,6 +235,11 @@ def write_fake_cli(
         "if argv_log:",
         "    with open(argv_log, 'w', encoding='utf-8') as f:",
         "        json.dump(sys.argv, f)",
+        f"env_log = {json.dumps(str(env_log) if env_log else '')}",
+        "if env_log:",
+        "    import os",
+        "    with open(env_log, 'w', encoding='utf-8') as f:",
+        "        json.dump({'ORCHESTRA_ROLE': os.environ.get('ORCHESTRA_ROLE')}, f)",
         f"time.sleep({sleep!r})",
         f"sys.stdout.write({stdout!r})",
         f"sys.stderr.write({stderr!r})",
@@ -202,10 +257,14 @@ def run_cli_consult(
     *,
     path_prefix: Path | None = None,
     empty_path: bool = False,
+    exact_path: str | None = None,
     stdin_input: str | None = None,
+    env_overrides: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    if empty_path:
+    env = {**os.environ, **(env_overrides or {})}
+    if exact_path is not None:
+        env["PATH"] = exact_path
+    elif empty_path:
         empty_bin = tmp_path / "empty_bin"
         empty_bin.mkdir(exist_ok=True)
         env["PATH"] = str(empty_bin)
@@ -282,7 +341,7 @@ def test_claude_success_reports_result_and_session_id(tmp_path: Path) -> None:
     assert "--permission-mode" in argv and argv[
         argv.index("--permission-mode") + 1
     ] == ("bypassPermissions")
-    assert argv[-1] == "Objective: review the design"
+    assert argv[-1] == composed("Objective: review the design")
 
 
 def test_claude_read_only_switches_permission_mode(tmp_path: Path) -> None:
@@ -401,9 +460,11 @@ def test_antigravity_default_argv_resolves_newest_neon_and_parses_envelope(
 
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     # Write access is the CLI's own default: no --mode and no permission flag.
+    for access_flag in ("--mode", "--settings", "--dangerously-skip-permissions"):
+        assert access_flag not in argv, access_flag
     assert argv[1:] == [
         "-p",
-        "Objective: research",
+        composed("Objective: research"),
         "--output-format",
         "json",
         "--print-timeout",
@@ -435,15 +496,17 @@ def test_antigravity_explicit_model_overrides_resolution(tmp_path: Path) -> None
     # An explicit override never consults the catalog.
     assert not models_log.exists()
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
-    assert argv[1:3] == ["-p", "Objective: research"]
+    assert argv[1:3] == ["-p", composed("Objective: research")]
     assert argv[argv.index("--model") + 1] == "fast"
-    assert not [arg for arg in argv if "approval" in arg or "permission" in arg]
+    # Flags only: the prompt (argv[2]) is the executor contract plus the task.
+    assert not [arg for arg in argv[3:] if "approval" in arg or "permission" in arg]
 
 
 def test_antigravity_read_only_maps_to_plan_mode_and_verifies_no_edits(
     tmp_path: Path,
 ) -> None:
-    """--read-only reaches the CLI as `--mode plan`; provenance confirms it."""
+    """--read-only reaches the CLI as `--mode plan` plus the session deny
+    rules; provenance confirms it."""
     init_git_repo(tmp_path)
     install_profile(tmp_path, "antigravity-system")
     bin_dir = tmp_path / "bin"
@@ -477,13 +540,15 @@ def test_antigravity_read_only_maps_to_plan_mode_and_verifies_no_edits(
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     assert argv[1:] == [
         "-p",
-        "Objective: review",
+        composed("Objective: review"),
         "--output-format",
         "json",
         "--print-timeout",
         "85s",
         "--mode",
         "plan",
+        "--settings",
+        READ_ONLY_SETTINGS,
         "--model",
         "gemini-4-neon-high",
     ]
@@ -565,7 +630,9 @@ def test_antigravity_read_only_outside_git_is_flagged_unverified(
 
 
 def test_antigravity_denied_actions_are_surfaced_as_a_warning(tmp_path: Path) -> None:
-    """A refused action still exits 0 with SUCCESS and may leave no response."""
+    """A refused action still exits 0 with SUCCESS and may leave no response.
+    The empty answer fails the call (it used to read as `ok: true`), and the
+    refusals are still reported."""
     install_profile(tmp_path, "antigravity-system")
     bin_dir = tmp_path / "bin"
     denied = [
@@ -573,56 +640,8 @@ def test_antigravity_denied_actions_are_surfaced_as_a_warning(tmp_path: Path) ->
         {"action": "write_file", "display_name": ""},
         "not-a-dict",
     ]
-    write_fake_agy(bin_dir, stdout=agy_envelope("", denied_actions=denied))
-    prompt_file = write_prompt(tmp_path, "Objective: x")
-
-    result = run_cli_consult(
-        tmp_path,
-        ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
-        path_prefix=bin_dir,
-    )
-
-    assert result.returncode == 0, result.stdout
-    payload = json.loads(result.stdout)
-    assert payload["ok"] is True
-    assert payload["denied_actions"] == [
-        {"action": "run_command", "display_name": "Run command"},
-        {"action": "write_file", "display_name": ""},
-    ]
-    assert (
-        "antigravity refused 2 action(s): Run command, write_file"
-        in (payload["warnings"])
-    )
-    assert payload["response_chars"] == 0
-
-
-def test_antigravity_non_success_status_fails(tmp_path: Path) -> None:
-    install_profile(tmp_path, "antigravity-system")
-    bin_dir = tmp_path / "bin"
-    prompt_file = write_prompt(tmp_path, "Objective: x")
-
-    for status, expected in (("ERROR", "ERROR"), (None, "missing")):
-        write_fake_agy(bin_dir, stdout=agy_envelope("partial", status=status))
-        result = run_cli_consult(
-            tmp_path,
-            ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
-            path_prefix=bin_dir,
-        )
-
-        assert result.returncode == 3, result.stdout
-        payload = json.loads(result.stdout)
-        assert payload["ok"] is False
-        assert payload["exit_code"] == 0
-        assert payload["error"] == f"antigravity reported status {expected}"
-        assert payload["response_head"] == "partial"
-
-
-def test_antigravity_non_json_output_fails_and_is_kept_verbatim(
-    tmp_path: Path,
-) -> None:
-    install_profile(tmp_path, "antigravity-system")
-    bin_dir = tmp_path / "bin"
-    write_fake_agy(bin_dir, stdout="plain text, no envelope\n")
+    raw = agy_envelope("", denied_actions=denied)
+    write_fake_agy(bin_dir, stdout=raw)
     prompt_file = write_prompt(tmp_path, "Objective: x")
 
     result = run_cli_consult(
@@ -634,11 +653,343 @@ def test_antigravity_non_json_output_fails_and_is_kept_verbatim(
     assert result.returncode == 3, result.stdout
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
-    assert payload["error"] == "antigravity did not return a JSON envelope"
-    assert payload["status"] is None
-    assert (tmp_path / payload["response_file"]).read_text(
-        encoding="utf-8"
-    ) == "plain text, no envelope\n"
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "SUCCESS"
+    assert payload["error"] == "antigravity returned an empty response"
+    assert payload["denied_actions"] == [
+        {"action": "run_command", "display_name": "Run command"},
+        {"action": "write_file", "display_name": ""},
+    ]
+    assert (
+        "antigravity refused 2 action(s): Run command, write_file"
+        in (payload["warnings"])
+    )
+    # The raw envelope is the evidence, not an empty file.
+    assert (tmp_path / payload["response_file"]).read_text(encoding="utf-8") == raw
+
+
+def test_antigravity_non_success_status_fails(tmp_path: Path) -> None:
+    """The raw envelope is saved, so the status and every other field stay
+    available for diagnosis."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    for status, expected in (("ERROR", "ERROR"), (None, "missing")):
+        raw = agy_envelope("partial", status=status)
+        write_fake_agy(bin_dir, stdout=raw)
+        result = run_cli_consult(
+            tmp_path,
+            ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
+            path_prefix=bin_dir,
+        )
+
+        assert result.returncode == 3, result.stdout
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is False
+        assert payload["exit_code"] == 0
+        assert payload["error"] == f"antigravity reported status {expected}"
+        assert payload["status"] == status
+        saved = (tmp_path / payload["response_file"]).read_text(encoding="utf-8")
+        assert saved == raw
+
+
+def test_antigravity_non_json_output_fails_and_is_kept_verbatim(
+    tmp_path: Path,
+) -> None:
+    """Exit 0 with a changed output shape must fail closed without losing it."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    for raw in ("plain text, no envelope\n", "[1, 2]", ""):
+        write_fake_agy(bin_dir, stdout=raw)
+        result = run_cli_consult(
+            tmp_path,
+            ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
+            path_prefix=bin_dir,
+        )
+
+        assert result.returncode == 3, raw
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is False, raw
+        assert payload["error"] == "antigravity did not return a JSON envelope", raw
+        assert payload["status"] is None, raw
+        assert payload["response_verified"] is True, raw
+        saved = (tmp_path / payload["response_file"]).read_text(encoding="utf-8")
+        assert saved == raw
+
+
+def test_antigravity_argv_order_with_every_option(tmp_path: Path) -> None:
+    """Main's order holds with every option: the prompt is the value of `-p`,
+    access flags follow the print timeout, then workspace dirs, the model and
+    the passthrough."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    media = tmp_path / "media"
+    media.mkdir()
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    prompt_file = write_prompt(tmp_path, "Describe the clip")
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            "--cli",
+            "antigravity",
+            "--prompt-file",
+            str(prompt_file),
+            "--read-only",
+            "--model",
+            "fast",
+            "--add-dir",
+            str(media),
+            "--add-dir",
+            str(extra),
+            "--cli-arg=--effort",
+            "--cli-arg",
+            "high",
+        ],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["add_dirs"] == [str(media.resolve()), str(extra.resolve())]
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert argv[1:] == [
+        "-p",
+        composed("Describe the clip"),
+        "--output-format",
+        "json",
+        "--print-timeout",
+        "885s",
+        "--mode",
+        "plan",
+        "--settings",
+        READ_ONLY_SETTINGS,
+        f"--add-dir={media.resolve()}",
+        f"--add-dir={extra.resolve()}",
+        "--model",
+        "fast",
+        "--effort",
+        "high",
+    ]
+
+
+def test_antigravity_read_only_sends_session_deny_rules(tmp_path: Path) -> None:
+    """--read-only is plan mode *and* session deny rules: plan mode is a
+    policy, and the deny rules are the hard block for writes, shell, MCP, and
+    URL fetches."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "antigravity", "--prompt-file", str(prompt_file), "--read-only"],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert json.loads(result.stdout)["write_access"] is False
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert argv[argv.index("--mode") + 1] == "plan"
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings == {
+        "permissions": {
+            "deny": [
+                "write_file(*)",
+                "command(*)",
+                "mcp(*)",
+                # Reads reach outside the workspace, so URL fetches stay closed.
+                "read_url(*)",
+                "execute_url(*)",
+            ]
+        }
+    }
+    assert "--dangerously-skip-permissions" not in argv
+
+
+def test_antigravity_prompt_is_the_value_after_dash_p(tmp_path: Path) -> None:
+    """A prompt that looks like a flag is still `-p`'s value: the composed
+    prompt always starts with the executor contract's title."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "--not-a-flag\n- item one")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    sent = argv[argv.index("-p") + 1]
+    assert sent == composed("--not-a-flag\n- item one")
+    assert sent.startswith("# Executor Contract")
+
+
+def test_antigravity_empty_response_fails(tmp_path: Path) -> None:
+    """A refused task still reports SUCCESS; an empty answer is the tell."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    for empty in ("", "  \n"):
+        raw = agy_envelope(empty)
+        write_fake_agy(bin_dir, stdout=raw)
+        result = run_cli_consult(
+            tmp_path,
+            ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
+            path_prefix=bin_dir,
+        )
+
+        assert result.returncode == 3, repr(empty)
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is False
+        assert payload["status"] == "SUCCESS"
+        assert payload["error"] == "antigravity returned an empty response"
+        saved = (tmp_path / payload["response_file"]).read_text(encoding="utf-8")
+        assert saved == raw
+
+
+def test_antigravity_denied_actions_become_warnings_not_failure(
+    tmp_path: Path,
+) -> None:
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    denied = [{"action": "command", "display_name": "Bash"}]
+    write_fake_agy(
+        bin_dir,
+        stdout=agy_envelope("Deliverable text", denied_actions=denied),
+        stderr=(
+            "jetski: no output produced \u2014 a tool required the "
+            '"command" permission that headless mode cannot prompt for, '
+            "so it was auto-denied\n"
+        ),
+    )
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "antigravity", "--prompt-file", str(prompt_file), "--read-only"],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["denied_actions"] == denied
+    warnings = payload["warnings"]
+    assert "antigravity refused 1 action(s): Bash" in warnings, warnings
+    assert any("soft denial" in warning for warning in warnings), warnings
+    assert payload["response_head"] == "Deliverable text"
+
+
+def test_antigravity_deny_rule_message_becomes_a_warning(tmp_path: Path) -> None:
+    """Hard denies appear only in the response prose, never in denied_actions."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    write_fake_agy(
+        bin_dir,
+        stdout=agy_envelope(
+            "Permission denied for write_file(/x/probe.txt). "
+            "Matches user-configured deny rule."
+        ),
+    )
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "antigravity", "--prompt-file", str(prompt_file), "--read-only"],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert any("deny rule" in warning for warning in payload["warnings"])
+
+
+def test_add_dir_must_exist(tmp_path: Path) -> None:
+    install_profile(tmp_path, "antigravity-system")
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            "--cli",
+            "antigravity",
+            "--prompt-file",
+            str(prompt_file),
+            "--add-dir",
+            str(tmp_path / "missing"),
+        ],
+    )
+
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"].startswith("--add-dir is not a directory: ")
+
+
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_add_dir_uses_the_attached_form(tmp_path: Path, cli: str) -> None:
+    """Claude's --add-dir is variadic: a separate value would let it swallow
+    the positional prompt as one more directory. agy gets the same form."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.json"
+    if cli == "claude":
+        write_fake_cli(
+            bin_dir, "claude", stdout=claude_envelope("ok"), argv_log=argv_log
+        )
+    else:
+        write_fake_agy(bin_dir, argv_log=argv_log)
+    media = tmp_path / "media"
+    media.mkdir()
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", cli, "--prompt-file", str(prompt_file), "--add-dir", str(media)],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert json.loads(result.stdout)["add_dirs"] == [str(media.resolve())]
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert f"--add-dir={media.resolve()}" in argv
+    assert "--add-dir" not in argv
+    if cli == "claude":
+        assert argv[-1] == composed("Objective: x")
+
+
+def test_plugin_without_add_dir_flag_refuses_add_dir(tmp_path: Path) -> None:
+    install_custom_profile(
+        tmp_path, "plain-system", cli="plain", headless={}, without=("add_dir_flag",)
+    )
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "plain", "--prompt-file", str(prompt_file)]
+        + ["--add-dir", str(tmp_path)],
+    )
+
+    assert result.returncode == 1, result.stdout
+    assert json.loads(result.stdout)["error"] == (
+        "--add-dir is not supported for --cli plain"
+    )
 
 
 def test_antigravity_top_and_family_carbon_select_the_newest_carbon(
@@ -712,7 +1063,7 @@ def test_antigravity_unavailable_catalog_uses_a_stale_cache(tmp_path: Path) -> N
     install_profile(tmp_path, "antigravity-system")
     seed_agy_cache(
         tmp_path,
-        datetime(2026, 12, 2, 10, tzinfo=UTC) - timedelta(days=3),
+        datetime(2026, 12, 2, 10, tzinfo=timezone.utc) - timedelta(days=3),
         ["gemini-3-neon-high", "gemini-3-neon-low"],
     )
     bin_dir = tmp_path / "bin"
@@ -765,7 +1116,7 @@ def test_antigravity_unavailable_catalog_without_cache_omits_the_model_flag(
     ]
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     assert "--model" not in argv
-    assert argv[1:3] == ["-p", "Objective: x"]
+    assert argv[1:3] == ["-p", composed("Objective: x")]
 
 
 def test_antigravity_print_timeout_never_drops_below_one_second(
@@ -962,7 +1313,11 @@ def test_invalid_plugin_profile_is_exit_2(tmp_path: Path) -> None:
 def test_plugin_without_read_only_mapping_refuses_read_only(tmp_path: Path) -> None:
     """Accepting the flag and running unrestricted anyway would be the lie."""
     install_custom_profile(
-        tmp_path, "plain-system", cli="plain", headless={"read_only_args": None}
+        tmp_path,
+        "plain-system",
+        cli="plain",
+        headless={"read_only_args": None},
+        without=("settings_flag", "read_only_deny_rules"),
     )
     prompt_file = write_prompt(tmp_path, "Objective: x")
 
@@ -1013,7 +1368,7 @@ def test_text_plugin_without_model_flag_runs_verbatim(tmp_path: Path) -> None:
     assert payload["response_head"] == "plain answer\n"
     assert payload["status"] is None
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
-    assert argv[1:] == ["-p", "Objective: x"]
+    assert argv[1:] == ["-p", composed("Objective: x")]
 
 
 # --- Failure paths ----------------------------------------------------------
@@ -1040,22 +1395,30 @@ def test_nonzero_exit_captures_stderr_file(tmp_path: Path) -> None:
     assert (tmp_path / payload["stderr_file"]).read_text(encoding="utf-8") == "boom\n"
 
 
-def test_timeout_is_reported_not_hung(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("cli", "binary"), [("claude", "claude"), ("antigravity", "agy")]
+)
+def test_timeout_is_reported_not_hung(tmp_path: Path, cli: str, binary: str) -> None:
+    install_profile(tmp_path, "antigravity-system")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    write_fake_cli(bin_dir, "claude", stdout="late", sleep=5.0)
+    write_fake_cli(bin_dir, binary, stdout="late", sleep=5.0)
     prompt_file = write_prompt(tmp_path, "Objective: x")
 
     result = run_cli_consult(
         tmp_path,
-        ["--cli", "claude", "--prompt-file", str(prompt_file), "--timeout", "1"],
+        ["--cli", cli, "--prompt-file", str(prompt_file), "--timeout", "1"]
+        # An explicit model keeps the slow fake out of the catalog query.
+        + ["--model", "fast"],
         path_prefix=bin_dir,
     )
 
     assert result.returncode == 3
     payload = json.loads(result.stdout)
     assert payload["timed_out"] is True
-    assert "timed out after 1s" in payload["error"]
+    assert f"{cli} timed out after 1s" in payload["error"]
+    # A list on every path, so callers can iterate it without a None check.
+    assert payload["denied_actions"] == []
 
 
 def test_missing_cli_is_exit_2_with_install_hint(tmp_path: Path) -> None:
@@ -1105,8 +1468,8 @@ def test_prompt_stdin_is_accepted(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     # The prompt is the value of the prompt flag, not the last element.
-    assert argv[1:3] == ["-p", "Objective: piped prompt"]
-    assert argv.count("Objective: piped prompt") == 1
+    assert argv[1:3] == ["-p", composed("Objective: piped prompt")]
+    assert argv.count(composed("Objective: piped prompt")) == 1
 
 
 def test_both_prompt_sources_is_an_argument_error(tmp_path: Path) -> None:
@@ -1146,20 +1509,30 @@ def test_bad_label_is_rejected_before_running(tmp_path: Path) -> None:
     assert "--label" in json.loads(result.stdout)["error"]
 
 
-def test_permission_flags_cannot_be_smuggled_through_cli_arg(tmp_path: Path) -> None:
-    """The wrapper's own flag must stay the single statement of access."""
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_permission_flags_cannot_be_smuggled_through_cli_arg(
+    tmp_path: Path, cli: str
+) -> None:
+    """The wrapper's own flag must stay the single statement of access;
+    `--settings` can rewrite claude's permissions as well as agy's rules."""
+    install_profile(tmp_path, "antigravity-system")
     prompt_file = write_prompt(tmp_path, "Objective: x")
 
-    for smuggled in ("--permission-mode", "--yolo", "--approval-mode=yolo"):
+    for smuggled in (
+        "--permission-mode",
+        "--yolo",
+        "--approval-mode=yolo",
+        "--dangerously-skip-permissions",
+        "--sandbox",
+        "--mode=plan",
+        "--mode",
+        "--settings",
+        "--settings={}",
+        "--allowedTools=Bash",
+    ):
         result = run_cli_consult(
             tmp_path,
-            [
-                "--cli",
-                "claude",
-                "--prompt-file",
-                str(prompt_file),
-                f"--cli-arg={smuggled}",
-            ],
+            ["--cli", cli, "--prompt-file", str(prompt_file), f"--cli-arg={smuggled}"],
         )
         assert result.returncode == 1, smuggled
         payload = json.loads(result.stdout)
@@ -1192,6 +1565,156 @@ def test_cli_arg_passthrough_reaches_the_callee(tmp_path: Path) -> None:
     assert argv[argv.index("--max-turns") + 1] == "8"
 
 
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_wrapper_owned_flags_are_refused(tmp_path: Path, cli: str) -> None:
+    """Prompt placement, output format, workspace, session, and the callee's
+    own timeout belong to the wrapper; a passthrough copy would contradict or
+    break the call."""
+    install_profile(tmp_path, "antigravity-system")
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+    owned = [
+        "--output-format=text",
+        "--input-format",
+        "-p",
+        "--print",
+        "--prompt=hi",
+        "--add-dir=/tmp",
+        "--conversation",
+        "--continue",
+        "-c",
+        "--resume",
+        "-r",
+        "--prompt-interactive",
+        "-i",
+    ]
+    if cli == "antigravity":
+        # Emitted by the plug-in's own spec (`timeout_flag`), not hard-coded.
+        owned += ["--print-timeout", "--print-timeout=60s"]
+
+    for flag in owned:
+        result = run_cli_consult(
+            tmp_path,
+            ["--cli", cli, "--prompt-file", str(prompt_file), f"--cli-arg={flag}"],
+        )
+        assert result.returncode == 1, flag
+        payload = json.loads(result.stdout)
+        assert "wrapper sets this flag" in payload["error"], flag
+
+
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_bare_option_terminator_is_refused(tmp_path: Path, cli: str) -> None:
+    """A passthrough `--` would turn the flags the wrapper appends into stray
+    positionals; refuse it before spawning."""
+    install_profile(tmp_path, "antigravity-system")
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    for terminator in ("--", "-"):
+        result = run_cli_consult(
+            tmp_path,
+            [
+                "--cli",
+                cli,
+                "--prompt-file",
+                str(prompt_file),
+                f"--cli-arg={terminator}",
+            ],
+        )
+        assert result.returncode == 1, terminator
+        payload = json.loads(result.stdout)
+        assert "end option parsing" in payload["error"], terminator
+
+
+def test_exact_denylist_does_not_overmatch(tmp_path: Path) -> None:
+    """`mode` is a substring of `--model`; exact entries must not catch
+    `--fallback-model`, while `--model` itself keeps its own refusal."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+    base = ["--cli", "antigravity", "--prompt-file", str(prompt_file)]
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            *base,
+            "--cli-arg=--fallback-model",
+            "--cli-arg",
+            "slow",
+            "--cli-arg=--effort",
+            "--cli-arg",
+            "high",
+        ],
+        path_prefix=bin_dir,
+    )
+    refused = run_cli_consult(
+        tmp_path, [*base, "--cli-arg=--model=fast"], path_prefix=bin_dir
+    )
+
+    assert result.returncode == 0, result.stdout
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert argv[-4:] == ["--fallback-model", "slow", "--effort", "high"]
+    assert refused.returncode == 1, refused.stdout
+    assert json.loads(refused.stdout)["error"] == (
+        "--cli-arg '--model=fast' is refused: use the wrapper's --model, "
+        "--family or --top so the model choice is reported"
+    )
+
+
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_remote_session_flags_are_refused(tmp_path: Path, cli: str) -> None:
+    """--remote-agent / --remote-control move where the session runs, so the
+    wrapper's own call can no longer be the visible statement of it."""
+    install_profile(tmp_path, "antigravity-system")
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    for remote in (
+        "--remote-agent",
+        "--remote-agent=cloud",
+        "--remote-control",
+        "--remote-control=on",
+    ):
+        result = run_cli_consult(
+            tmp_path,
+            ["--cli", cli, "--prompt-file", str(prompt_file), f"--cli-arg={remote}"],
+        )
+        assert result.returncode == 1, remote
+        payload = json.loads(result.stdout)
+        assert "wrapper sets this flag" in payload["error"], remote
+
+
+@pytest.mark.parametrize(
+    "log_flag", ["--log-file", "--log-file=/tmp/agy.log", "--LOG-FILE=x"]
+)
+def test_log_file_flag_is_refused(tmp_path: Path, log_flag: str) -> None:
+    """agy's --log-file makes the process itself write to any path; no deny
+    rule covers that, so a --read-only run could still write outside the repo."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            "--cli",
+            "antigravity",
+            "--prompt-file",
+            str(prompt_file),
+            "--read-only",
+            f"--cli-arg={log_flag}",
+        ],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 1, result.stdout
+    payload = json.loads(result.stdout)
+    assert "write its own log" in payload["error"], log_flag
+    assert not argv_log.exists()
+    assert not (tmp_path / ".claude" / "logs").exists()
+
+
 # --- prompt persistence, injectable clock, collisions, guarded writes --------
 
 
@@ -1216,9 +1739,10 @@ def test_prompt_is_persisted_next_to_the_response_even_from_stdin(
     payload = json.loads(result.stdout)
     prompt_file = payload["prompt_file"]
     assert not Path(prompt_file).is_absolute()
-    assert (tmp_path / prompt_file).read_text(
-        encoding="utf-8"
-    ) == "Objective: only ever on stdin"
+    # What is persisted is what was sent: the composed executor prompt.
+    assert (tmp_path / prompt_file).read_text(encoding="utf-8") == composed(
+        "Objective: only ever on stdin"
+    )
     assert prompt_file[: -len(".prompt.md")] == payload["response_file"][: -len(".md")]
 
 
@@ -1374,3 +1898,357 @@ def test_success_reports_artifacts_and_a_verified_response(tmp_path: Path) -> No
     for relative in payload["artifacts"]:
         assert not Path(relative).is_absolute()
         assert (tmp_path / relative).is_file()
+
+
+# --- argv-size guard, exec failures, Python 3.10 clock parsing ---------------
+
+
+@pytest.mark.parametrize(
+    ("cli", "prompt"),
+    [
+        ("antigravity", "x" * (MAX_ARG_BYTES - CONTRACT_OVERHEAD + 1)),
+        ("claude", "x" * (MAX_ARG_BYTES - CONTRACT_OVERHEAD + 1)),
+        # The limit is in bytes: ~43.7k Japanese characters already exceed it.
+        ("antigravity", "\u3042" * (MAX_ARG_BYTES // 3)),
+    ],
+    ids=["antigravity-ascii", "claude-ascii", "antigravity-multibyte"],
+)
+def test_over_long_prompt_is_refused_before_spawning(
+    tmp_path: Path, cli: str, prompt: str
+) -> None:
+    """E2BIG used to escape subprocess.run as a traceback with no JSON."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("ok"), argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, prompt)
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", cli, "--prompt-file", str(prompt_file)],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 1, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"].startswith("prompt exceeds the single-argv limit")
+    assert "absolute path" in payload["error"]
+    assert result.stderr == ""
+    assert not argv_log.exists()
+    # Refused before the catalog query and before any log was written.
+    assert not (tmp_path / ".claude" / "logs").exists()
+
+
+def test_prompt_at_the_argv_limit_still_runs(tmp_path: Path) -> None:
+    """The guard is exact: the largest element Linux accepts is not refused."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    argv_log = tmp_path / "argv.json"
+    write_fake_agy(bin_dir, argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "x" * (MAX_ARG_BYTES - CONTRACT_OVERHEAD))
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "antigravity", "--prompt-file", str(prompt_file)],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert len(argv[argv.index("-p") + 1].encode("utf-8")) == MAX_ARG_BYTES
+
+
+def test_callee_that_cannot_be_executed_is_json_and_exit_3(tmp_path: Path) -> None:
+    """An exec failure (here ENOEXEC) is an external failure, not a traceback,
+    and never falls through to a later `agy` on PATH."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    garbage = bin_dir / "agy"
+    garbage.write_bytes(b"\x00\x01not an executable format\n")
+    garbage.chmod(0o755)
+    # A later, working `agy` that exec's own PATH walk would have started.
+    fallback_dir = tmp_path / "fallback_bin"
+    fallback_dir.mkdir()
+    fallback_log = tmp_path / "fallback-ran.json"
+    fallback = fallback_dir / "agy"
+    fallback.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"open({str(fallback_log)!r}, 'w').write('ran')\n"
+        f"sys.stdout.write({agy_envelope('ok')!r})\n",
+        encoding="utf-8",
+    )
+    fallback.chmod(0o755)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        # An explicit model keeps the catalog query out of this test.
+        ["--cli", "antigravity", "--prompt-file", str(prompt_file)]
+        + ["--model", "fast"],
+        exact_path=f"{bin_dir}{os.pathsep}{fallback_dir}",
+    )
+
+    assert result.returncode == 3, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["exit_code"] is None
+    assert "cannot start antigravity" in payload["error"]
+    assert payload["denied_actions"] == []
+    assert result.stderr == ""
+    assert not fallback_log.exists()
+    assert (tmp_path / payload["prompt_file"]).is_file()
+
+
+def test_now_accepts_a_zulu_suffix_on_python_310(tmp_path: Path) -> None:
+    """3.10's fromisoformat rejects "Z"; the wrapper must not depend on 3.11."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("ok"))
+    prompt_file = write_prompt(tmp_path, "Objective: zulu")
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            "--cli",
+            "claude",
+            "--prompt-file",
+            str(prompt_file),
+            "--label",
+            "zulu",
+            "--now",
+            "2026-07-25T10:00:00Z",
+        ],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["response_file"] == ".claude/logs/claude/20260725T100000Z-zulu.md"
+
+
+# --- agy_envelope.py: the parsing half, also runnable offline ----------------
+
+AGY_ENVELOPE_SCRIPT = SCRIPT.with_name("agy_envelope.py")
+
+
+def run_agy_envelope(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            str(AGY_ENVELOPE_SCRIPT),
+            "--project-root",
+            str(tmp_path),
+            *args,
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_agy_envelope_cli_accepts_a_success_envelope(tmp_path: Path) -> None:
+    (tmp_path / "out.json").write_text(
+        agy_envelope("Deliverable", conversation_id="conv-7"), encoding="utf-8"
+    )
+
+    result = run_agy_envelope(tmp_path, "--stdout-file", "out.json")
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["status"] == "SUCCESS"
+    assert payload["session_id"] == "conv-7"
+    assert payload["denied_actions"] == []
+    assert payload["warnings"] == []
+
+
+def test_agy_envelope_cli_reports_warnings_from_stderr_and_denials(
+    tmp_path: Path,
+) -> None:
+    denied = [{"action": "command", "display_name": "Bash"}]
+    (tmp_path / "out.json").write_text(
+        agy_envelope("Deliverable", denied_actions=denied), encoding="utf-8"
+    )
+    (tmp_path / "err.txt").write_text("tool was auto-denied\n", encoding="utf-8")
+
+    result = run_agy_envelope(
+        tmp_path, "--stdout-file", "out.json", "--stderr-file", "err.txt"
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["denied_actions"] == denied
+    warnings = payload["warnings"]
+    assert "antigravity refused 1 action(s): Bash" in warnings, warnings
+    assert any("soft denial" in warning for warning in warnings), warnings
+
+
+def test_agy_envelope_cli_fails_closed_on_an_unusable_envelope(tmp_path: Path) -> None:
+    for name, text, expected in (
+        ("garbage.json", "not json", "did not return a JSON envelope"),
+        ("empty.json", agy_envelope("  "), "returned an empty response"),
+        ("bad.json", agy_envelope("x", status="ERROR"), "reported status ERROR"),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+        result = run_agy_envelope(tmp_path, "--stdout-file", name)
+
+        assert result.returncode == 3, name
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is False, name
+        assert expected in payload["error"], name
+
+
+def test_agy_envelope_cli_missing_input_is_bad_args(tmp_path: Path) -> None:
+    result = run_agy_envelope(tmp_path, "--stdout-file", "absent.json")
+
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["ok"] is False
+
+
+# --- cli_args.py: the passthrough rules, also runnable offline ---------------
+
+CLI_ARGS_SCRIPT = SCRIPT.with_name("cli_args.py")
+
+
+def run_cli_args(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(CLI_ARGS_SCRIPT), "--project-root", str(tmp_path), *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_cli_args_cli_accepts_forwardable_arguments(tmp_path: Path) -> None:
+    result = run_cli_args(tmp_path, "--cli-arg=--max-turns", "--cli-arg", "8")
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["cli_args"] == ["--max-turns", "8"]
+    assert payload["error"] is None
+
+
+def test_cli_args_cli_refuses_access_and_owned_flags(tmp_path: Path) -> None:
+    for args, fragment in (
+        (["--cli-arg=--settings={}"], "--read-only"),
+        (["--owned-flag=--print-timeout", "--cli-arg=--print-timeout=9s"], "wrapper"),
+    ):
+        result = run_cli_args(tmp_path, *args)
+
+        assert result.returncode == 1, args
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is False, args
+        assert fragment in payload["error"], args
+
+
+# --- executor contract -------------------------------------------------------
+
+
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_every_prompt_carries_the_executor_contract_and_the_executor_role(
+    tmp_path: Path, cli: str
+) -> None:
+    """A delegated `claude -p` auto-loads AGENTS.md and `.claude/rules/`, the
+    main-agent contract included; the injected contract and the environment
+    are what make it an executor instead of a second main agent."""
+    install_profile(tmp_path, "antigravity-system")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.json"
+    env_log = tmp_path / "env.json"
+    if cli == "claude":
+        write_fake_cli(
+            bin_dir,
+            "claude",
+            stdout=claude_envelope("ok"),
+            argv_log=argv_log,
+            env_log=env_log,
+        )
+    else:
+        write_fake_agy(bin_dir, argv_log=argv_log, env_log=env_log)
+    prompt_file = write_prompt(tmp_path, "Objective: role check")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", cli, "--prompt-file", str(prompt_file)],
+        path_prefix=bin_dir,
+        env_overrides={"ORCHESTRA_ROLE": "main"},
+    )
+
+    assert result.returncode == 0, result.stdout
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    sent = argv[-1] if cli == "claude" else argv[argv.index("-p") + 1]
+    assert sent.startswith(EXECUTOR_CONTRACT.rstrip())
+    assert sent.count("=== DELEGATED TASK ===") == 1
+    assert sent.count("## Handoff Rules") == 1
+    assert sent.endswith("\n\nObjective: role check")
+    assert json.loads(env_log.read_text(encoding="utf-8")) == {
+        "ORCHESTRA_ROLE": "executor"
+    }
+    payload = json.loads(result.stdout)
+    assert (
+        payload["executor_contract_sha"]
+        == hashlib.sha256(EXECUTOR_CONTRACT.encode("utf-8")).hexdigest()
+    )
+
+
+def test_an_already_composed_prompt_is_not_wrapped_twice(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.json"
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("ok"), argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, composed("Objective: once"))
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "claude", "--prompt-file", str(prompt_file)],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert json.loads(argv_log.read_text(encoding="utf-8"))[-1] == composed(
+        "Objective: once"
+    )
+
+
+def test_missing_executor_contract_fails_before_spawning(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shutil.copytree(SCRIPT.parent, shared, ignore=shutil.ignore_patterns("__pycache__"))
+    (shared / "executor_contract.md").write_text("  \n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.json"
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("ok"), argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(shared / "cli_consult.py"),
+            "--project-root",
+            str(tmp_path),
+            "--cli",
+            "claude",
+            "--prompt-file",
+            str(prompt_file),
+        ],
+        stdin=subprocess.DEVNULL,
+        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 3, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert "executor contract" in payload["error"]
+    assert not argv_log.exists()

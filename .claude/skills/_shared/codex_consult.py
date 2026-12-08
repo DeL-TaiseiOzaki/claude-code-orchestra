@@ -10,9 +10,14 @@ the prompt is a single argv element (no shell), stdin is closed, stdout and
 stderr are captured to timestamped files under ``.claude/logs/codex/``, and
 every outcome is reported as a single JSON object.
 
-The prompt that was actually sent is always persisted next to the response
-(``{stem}.prompt.md``), including on the ``--prompt-stdin`` path, so a consult
-stays diagnosable after the fact. With neither ``--prompt-file`` nor
+Every prompt is sent as a delegated-executor prompt: ``executor_contract.md``
+comes first, then the caller's prompt unchanged, and ``ORCHESTRA_ROLE=executor``
+is set in Codex's environment (see ``executor_contract.py``); the payload names
+the contract's ``executor_contract_sha``. The composed prompt that was actually
+sent is always persisted next to the response (``{stem}.prompt.md``), including
+on the ``--prompt-stdin`` path, so a consult stays diagnosable after the fact.
+A composed prompt over Linux's single-argument limit (128 KiB) is refused
+before Codex is started. With neither ``--prompt-file`` nor
 ``--prompt-stdin``, the prompt is read from the label's conventional path,
 ``.claude/logs/codex/prompt-{label}.md``.
 
@@ -51,12 +56,12 @@ Exit codes:
     1  bad args (both prompt sources, unreadable prompt file, bad --cwd,
        unparseable --now, --model with --family/--top, --family with --top,
        --effort with a --config effort override, an invalid --model, --family,
-       --effort or $CODEX_MODEL)
+       --effort or $CODEX_MODEL, a composed prompt over the single-argv limit)
     2  codex CLI not found on PATH, or the codex plug-in profile
        (.claude/skills/codex-system/cli.json) is missing or invalid
     3  codex exec exited non-zero or timed out, a log file could not be
-       written, created, or verified, or an explicit --family could not be
-       resolved
+       written, created, or verified, an explicit --family could not be
+       resolved, or the executor contract is unreadable
 """
 
 import argparse
@@ -69,11 +74,12 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
 import edit_provenance
+import executor_contract
 import model_resolver
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -166,9 +172,11 @@ def parse_now(value: str | None) -> tuple[datetime | None, str | None]:
     payload agrees, and so a test can pin the log names it then inspects.
     """
     if value is None:
-        return datetime.now(tz=UTC), None
+        return datetime.now(tz=timezone.utc), None
+    # Python 3.10's fromisoformat rejects the "Z" designator that 3.11 accepts.
+    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
-        return datetime.fromisoformat(value), None
+        return datetime.fromisoformat(normalized), None
     except ValueError:
         return None, f"--now must be an ISO 8601 timestamp, got {value!r}"
 
@@ -537,6 +545,18 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
     else:
         prompt = sys.stdin.read()
 
+    # --- Codex must know it is a delegated executor, not the main agent ---
+    try:
+        prompt, contract_sha = executor_contract.prepare_prompt(prompt)
+    except executor_contract.ContractError as exc:
+        _emit({"ok": False, "error": str(exc), "artifacts": []})
+        return EXIT_FAILED
+    # The composed prompt is one argv element; refuse it before exec would.
+    oversized_error = executor_contract.oversized_argv_error([prompt])
+    if oversized_error:
+        _emit({"ok": False, "error": oversized_error})
+        return EXIT_BAD_ARGS
+
     # --- Per-call model flags must not contradict each other ---
     if args.model is not None and (args.family is not None or args.top):
         _emit({"ok": False, "error": "--model cannot be combined with --family/--top"})
@@ -721,6 +741,7 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             text=True,
             timeout=args.timeout,
             cwd=cwd,
+            env=executor_contract.executor_env(),
         )
         stdout_text = result.stdout
         stderr_text = result.stderr
@@ -786,6 +807,7 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             "label": args.label,
             "sandbox": sandbox,
             "write_access": write_access,
+            "executor_contract_sha": contract_sha,
             "edits": edits,
             "timed_out": timed_out,
             "duration_sec": duration_sec,
