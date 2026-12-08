@@ -696,3 +696,28 @@ def test_documented_python_floor_is_3_10() -> None:
 
     assert "Python >= 3.10" in readme
     assert "3.11" not in readme
+
+
+def _readme_init_paragraphs(readme: str) -> list[str]:
+    return [
+        " ".join(paragraph.split())
+        for paragraph in readme.split("\n\n")
+        if "`/init`" in paragraph
+    ]
+
+
+def test_readme_sends_setup_to_start_project_never_to_the_builtin_init() -> None:
+    """The built-in `/init` creates `CLAUDE.md`, which stops Claude Code from
+    loading `AGENTS.md`; the README may name it only to warn against it or to
+    describe the claude-only branch, which keeps its own `/init` skill."""
+    readme = read_repo_file("README.md")
+    paragraphs = _readme_init_paragraphs(readme)
+
+    assert "run `/start-project`" in readme
+    assert paragraphs, "the README no longer warns against the built-in /init"
+    unexplained = [
+        paragraph
+        for paragraph in paragraphs
+        if "built-in" not in paragraph and "branch" not in paragraph
+    ]
+    assert unexplained == []
