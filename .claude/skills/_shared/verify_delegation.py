@@ -43,7 +43,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
@@ -295,7 +295,9 @@ def _read_untracked(
 def _parse_now(raw: str | None) -> datetime:
     """Parse --now, or read the clock exactly once."""
     if raw is None:
-        return datetime.now(tz=UTC)
+        return datetime.now(tz=timezone.utc)
+    if raw.endswith(("Z", "z")):  # Python 3.10 rejects a trailing Zulu suffix
+        raw = f"{raw[:-1]}+00:00"
     return datetime.fromisoformat(raw)
 
 

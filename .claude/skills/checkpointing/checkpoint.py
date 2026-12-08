@@ -50,7 +50,7 @@ import sys
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
@@ -251,6 +251,13 @@ def run_git_command(args: list[str], project_root: Path) -> GitResult:
     return GitResult(True, output=result.stdout.strip())
 
 
+def _parse_iso(raw: str) -> datetime:
+    """Parse an ISO 8601 value, accepting a trailing ``Z`` on Python 3.10."""
+    if raw.endswith(("Z", "z")):
+        raw = f"{raw[:-1]}+00:00"
+    return datetime.fromisoformat(raw)
+
+
 def parse_cli_logs(
     project_root: Path, collected: Collected, since: str | None = None
 ) -> list[dict]:
@@ -259,7 +266,7 @@ def parse_cli_logs(
     if not log_file.exists():
         return []
 
-    since_dt = datetime.fromisoformat(since).replace(tzinfo=UTC) if since else None
+    since_dt = _parse_iso(since).replace(tzinfo=timezone.utc) if since else None
     try:
         raw = log_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -1456,12 +1463,12 @@ def _preflight(args: argparse.Namespace, root: Path) -> Preflight:
         return Preflight(error=message, exit_code=code)
 
     try:
-        now = datetime.fromisoformat(args.now) if args.now else datetime.now(tz=UTC)
+        now = _parse_iso(args.now) if args.now else datetime.now(tz=timezone.utc)
     except ValueError as exc:
         return fail(f"cannot parse '--now': {exc}", EXIT_BAD_ARGS)
     if args.since:
         try:
-            datetime.fromisoformat(args.since)
+            _parse_iso(args.since)
         except ValueError as exc:
             return fail(f"cannot parse '--since': {exc}", EXIT_BAD_ARGS)
 
