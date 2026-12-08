@@ -36,7 +36,7 @@ metadata:
 
 ## When to Delegate
 
-Delegation policy — when to consult, when NOT to, and trigger criteria — lives in `.claude/rules/codex-delegation.md` (SSOT). This skill covers *how* to consult. The other half of "how" is **how to verify what came back**: root `AGENTS.md` → *Guardrails (Completion Verification)* is mandatory for every write-access call, and [Verify Before Trusting](#verify-before-trusting) below is its executable form. A delegated CLI is never trusted on its self-report.
+Delegation policy — when to consult, when NOT to, and trigger criteria — lives in `.claude/rules/codex-delegation.md` (SSOT). This skill covers *how* to consult. The other half of "how" is **how to verify what came back**: `.claude/rules/cli-contract.md` → *Guardrails (Completion Verification)* is mandatory for every write-access call, and [Verify Before Trusting](#verify-before-trusting) below is its executable form. A delegated CLI is never trusted on its self-report.
 
 ## How to Consult
 
@@ -46,7 +46,7 @@ Delegation policy — when to consult, when NOT to, and trigger criteria — liv
 python3 .claude/skills/_shared/codex_consult.py (--prompt-file PATH | --prompt-stdin) [--label L] [--caller AGENT] [--sandbox {read-only,workspace-write,danger-full-access}] [--model ID | --family F | --top] [--effort E] [--timeout N] [--cwd DIR] [--project-root DIR] [--skip-git-repo-check] [--config KEY=VALUE]
 ```
 
-> **Consulting a peer CLI instead of Codex.** Claude Code and Antigravity go through `.claude/skills/_shared/cli_consult.py --cli {claude,antigravity} --prompt-file PATH`, unrestricted unless `--read-only` — which Antigravity maps to `--mode plan`, a policy rather than a sandbox, so any edit it records fails the call (`--resume SESSION` is Claude-only; `--cli-arg` forwards a native flag; default timeout 900 s; same four exit codes as below). Never shell out to a CLI directly — the wrapper-only rule and the per-callee permission mapping live in root `AGENTS.md`. Codex's sandbox and `--config` semantics stay here because they are Codex-specific; everything cross-CLI is in that rule file.
+> **Consulting a peer CLI instead of Codex.** Claude Code and Antigravity go through `.claude/skills/_shared/cli_consult.py --cli {claude,antigravity} --prompt-file PATH`, unrestricted unless `--read-only` (Claude: plan mode; Antigravity: `--mode plan` plus session deny rules for writes, shell, MCP, and URL fetch/execute — plan mode is a policy rather than a sandbox, so any edit it records fails the call; web search stays available). Antigravity's three routed uses (human-facing report drafts, careful video reading, Japanese polishing) go through the `antigravity-delegate` agent, always read-only; pass out-of-repo media with `--add-dir DIR` (`--resume SESSION` is Claude-only, since `agy` does not restore history in print mode; `--cli-arg` forwards a native flag; default timeout 900 s; same four exit codes as below). Never shell out to a CLI directly — the wrapper-only rule and the per-callee permission mapping live in `.claude/rules/cli-contract.md`. Codex's sandbox and `--config` semantics stay here because they are Codex-specific; everything cross-CLI is in that rule file.
 
 - Write the prompt body (Objective / Constraints / Relevant files / Acceptance checks / Output format) to a file and pass it via `--prompt-file`; use `--prompt-stdin` to pipe a short prompt instead. Any path works — the ad-hoc snippets below use `mktemp`, while skills write to `.claude/logs/codex/prompt-{label}.md` so the prompt sits next to the response the wrapper writes for it, which is what makes a disappointing answer diagnosable afterwards.
 - `--sandbox` defaults to the profile's `danger-full-access` (`.claude/skills/codex-system/cli.json`). Pass `--sandbox read-only` explicitly for planning and review calls — see Sandbox Modes below.
@@ -121,7 +121,7 @@ The call is **not** finished here. Continue with the next section.
 
 ### Verify Before Trusting
 
-Mandatory after every `workspace-write` / `danger-full-access` call (Codex or a peer CLI), per root `AGENTS.md` → *Guardrails*. `ok: true` from the wrapper means only that `codex exec` exited `0`; it says nothing about whether the change is correct, complete, or honest.
+Mandatory after every `workspace-write` / `danger-full-access` call (Codex or a peer CLI), per `.claude/rules/cli-contract.md` → *Guardrails*. `ok: true` from the wrapper means only that `codex exec` exited `0`; it says nothing about whether the change is correct, complete, or honest.
 
 **1. Run the acceptance checks from your own prompt**, plus the project gates:
 
@@ -149,7 +149,7 @@ It reports `deletions`, `placeholders`, `weakened_tests`, `out_of_scope_files`, 
 - stub or placeholder completions where real logic was requested;
 - files changed that the task never mentioned, or unapproved deletions.
 
-**4. On failure, follow the re-delegate-once protocol** (root `AGENTS.md` → *Guardrails* (c)): report the specific failures with evidence, re-delegate **once** with the original prompt plus the failure context appended, and if the second attempt also fails verification, **halt** and require explicit user approval before proceeding. Never patch over a failed delegation silently.
+**4. On failure, follow the re-delegate-once protocol** (`.claude/rules/cli-contract.md` → *Guardrails* (c)): report the specific failures with evidence, re-delegate **once** with the original prompt plus the failure context appended, and if the second attempt also fails verification, **halt** and require explicit user approval before proceeding. Never patch over a failed delegation silently.
 
 ### Sandbox Modes
 
@@ -193,7 +193,7 @@ Fallbacks, all reported in `warnings`:
 - An explicit `--family` that cannot be resolved fails the call (exit `3`, no Codex run).
 - `CODEX_MODEL` set (for example left in an older project's `.claude/settings.json`) pins that exact model with `model_source: "env"` and a warning; unset it to follow the newest `sol` again. `--model`, `--family` and `--top` beat it.
 
-The wrapper sends the effort and the profile's other defaults (`model_reasoning_summary`, `web_search`) as `--config` values on every call. Interactive `codex` in this repository no longer receives project defaults; the wrapper sends them per call. Effort matters: at a low effort a delegated prompt may ignore the response structure in root `AGENTS.md`.
+The wrapper sends the effort and the profile's other defaults (`model_reasoning_summary`, `web_search`) as `--config` values on every call. Interactive `codex` in this repository no longer receives project defaults; the wrapper sends them per call. The wrapper also prepends `.claude/skills/_shared/executor_contract.md` (response structure, handoff rules) to every prompt and sets `ORCHESTRA_ROLE=executor`; Codex itself loads root `AGENTS.md`, the project's own instructions. Effort matters: at a low effort a delegated prompt may ignore the executor contract's response structure.
 
 ## Removing the plug-in
 
@@ -255,7 +255,7 @@ python3 .claude/skills/_shared/codex_consult.py --prompt-file "${prompt_file}" -
 
 ## Language Protocol
 
-Ask Codex in English and receive English back. The user-facing report follows `AGENTS.md` `## Language Protocol` for language and `.claude/rules/language.md` `## Response Style` for how that reply reads.
+Ask Codex in English and receive English back. The user-facing report follows `AGENTS.md` `## Conventions` for language and `.claude/rules/language.md` `## Response Style` for how that reply reads.
 
 ## Codex Plugin Commands (codex-plugin-cc)
 

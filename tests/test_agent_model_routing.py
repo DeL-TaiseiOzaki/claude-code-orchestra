@@ -6,11 +6,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AGENTS_DIR = REPO_ROOT / ".claude/agents"
-# Root AGENTS.md carries the routing policy: the former CLAUDE.md was merged
-# into it and deleted, so scanning AGENTS.md covers the whole root contract.
+# The main-agent routing policy lives in `.claude/rules/orchestration.md`, which
+# the rules glob covers; the root AGENTS.md is the project-owned bootstrap, and
+# the executor contract is what every delegated run reads.
 ROUTING_FILES = (
     REPO_ROOT / "AGENTS.md",
     REPO_ROOT / "README.md",
+    REPO_ROOT / ".claude/skills/_shared/executor_contract.md",
     *sorted((REPO_ROOT / ".claude/skills").glob("*-system/SKILL.md")),
     *sorted((REPO_ROOT / ".claude/rules").glob("*.md")),
     *sorted((REPO_ROOT / ".claude/hooks").glob("*.py")),
@@ -39,6 +41,7 @@ def test_model_specific_general_purpose_agents_are_defined() -> None:
     expected_models = {
         "general-purpose-opus.md": ("general-purpose-opus", "opus"),
         "general-purpose-sonnet.md": ("general-purpose-sonnet", "sonnet"),
+        "antigravity-delegate.md": ("antigravity-delegate", "sonnet"),
     }
 
     for filename, (expected_name, expected_model) in expected_models.items():
@@ -47,6 +50,16 @@ def test_model_specific_general_purpose_agents_are_defined() -> None:
         assert frontmatter["model"] == expected_model
 
     assert not (AGENTS_DIR / "general-purpose.md").exists()
+
+
+def test_antigravity_delegate_tool_list_has_bash_and_write_but_no_edit() -> None:
+    """Asserts the tool list only. Write and Bash can still change files, so the
+    real boundary is procedural: prompts go under the gitignored `.claude/logs/`."""
+    frontmatter = read_frontmatter(AGENTS_DIR / "antigravity-delegate.md")
+    tools = {tool.strip() for tool in frontmatter["tools"].split(",")}
+
+    assert {"Read", "Write", "Bash"} <= tools
+    assert "Edit" not in tools
 
 
 def test_unspecified_subagents_default_to_sonnet() -> None:

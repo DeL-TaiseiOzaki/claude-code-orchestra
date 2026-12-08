@@ -126,7 +126,7 @@ def validate_identity_input(data: dict) -> str | None:
     """Return an error message if *data* violates the identity schema, else None.
 
     The section body is one identity sentence plus the fixed DESIGN.md pointer
-    (``init/SKILL.md`` step 4), so anything that would introduce a heading, a
+    (see ``start-project/SKILL.md``), so anything that would introduce a heading, a
     thematic break, or a second paragraph is rejected rather than written.
     """
     if not isinstance(data, dict):

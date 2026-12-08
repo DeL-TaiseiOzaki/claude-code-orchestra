@@ -154,7 +154,7 @@ be lost is reported in `sections_dropped` and aborts the run with exit `2`.
 
 ## Safety Gates
 
-- Root `AGENTS.md` is never modified.
+- Root `AGENTS.md` is never modified (only `/start-project` writes it).
 - `INDEX.md` is generated, never hand-maintained; it is not a checkpoint and is
   never listed in `PROGRESS.md`.
 - State structure must contain exactly one `# Agent State` heading and one
