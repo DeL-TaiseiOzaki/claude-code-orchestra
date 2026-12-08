@@ -53,12 +53,19 @@ Rules:
   would have run by hand made the two disagree, invisibly at the call site.
 
   The flag is still always sent explicitly, so what was granted is readable in
-  the command rather than inherited from a config file, and it can never be
-  widened *or narrowed* by a passthrough argument:
+  the command rather than inherited from a config file, and a passthrough
+  argument cannot widen *or narrow* it. `cli_consult.py --cli-arg` forwards
+  only an allowlist to Claude Code (`--max-turns`, `--max-budget-usd`,
+  `--fallback-model`, `--effort`, `--append-system-prompt`); for a
+  plug-in it refuses every access, loading, placement, and wrapper-owned flag
+  name (`.claude/skills/_shared/cli_args.py`), and `codex_consult.py` refuses
+  access-changing `--config` keys. A denylist can only name the flags it knows,
+  so the edit record below is the backstop: a read-only run of any callee that
+  still records an edit fails the call.
 
   | Callee | Default (unrestricted) | Read-only opt-in |
   |--------|------------------------|------------------|
-  | Claude Code | `--permission-mode bypassPermissions` | `cli_consult.py --read-only` → `--permission-mode plan` |
+  | Claude Code | `--permission-mode bypassPermissions` | `cli_consult.py --read-only` → `--permission-mode plan`; plan mode is a policy, so any recorded edit fails the call |
   | Codex | `codex_consult.py` default `--sandbox danger-full-access` | `--sandbox read-only` (or `workspace-write` for a middle ground) |
   | Antigravity | no `--mode` flag: the CLI's own default mode | `cli_consult.py --read-only` → `--mode plan` **and** session deny rules for `write_file`, `command`, `mcp`, `read_url`, `execute_url` via `--settings`; plan mode is a policy, not a sandbox, so any recorded edit fails the call |
 

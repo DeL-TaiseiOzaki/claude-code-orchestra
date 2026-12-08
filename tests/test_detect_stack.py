@@ -176,7 +176,7 @@ def test_malformed_package_json_is_a_warning_not_a_crash(project: Path) -> None:
 
 def test_no_commands_are_inferred(project: Path) -> None:
     """The script reports evidence and never a command line. ``commands`` was
-    the field ``init/SKILL.md`` told the agent to copy into DESIGN.md."""
+    the field the project-setup skill told the agent to copy into DESIGN.md."""
     (project / "pyproject.toml").write_text(
         '[project]\nname = "demo"\n\n[tool.ruff]\nline-length = 88\n',
         encoding="utf-8",

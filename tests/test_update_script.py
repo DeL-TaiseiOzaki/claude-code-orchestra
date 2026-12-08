@@ -265,13 +265,176 @@ def test_update_saves_a_committed_contract_an_older_updater_overwrote(
     assert (project / "AGENTS.md").read_bytes() == SKELETON
     saved = backups(project)
     assert len(saved) == 1
-    assert (saved[0] / "AGENTS.md.HEAD").read_bytes() == customized
+    assert (saved[0] / "AGENTS.md.committed").read_bytes() == customized
     entries = pending_entries(project)
     assert len(entries) == 1
     assert f"blob `{git_blob_sha(customized)}`" in entries[0]
-    assert f"`{saved[0].name}/AGENTS.md.HEAD`" in entries[0]
+    assert f"`{saved[0].name}/AGENTS.md.committed`" in entries[0]
     assert "saved it to" in first.stdout
     assert "saved it to" not in second.stdout
+
+
+def test_update_keeps_a_converted_agents_md_that_quotes_a_zone_marker(
+    setup: tuple[Path, Path],
+) -> None:
+    """Converted wins over the zone test, and a bare `@orchestra:` string is not
+    a zoned file: nothing was migrated, so nothing may be replaced or claimed."""
+    template, project = setup
+    converted = converted_agents_md() + "\n- Never add `@orchestra:` markers.\n"
+    write_file(project, "AGENTS.md", converted)
+    commit_all(project, "convert AGENTS.md")
+
+    first = run_update(project, template)
+    second = run_update(project, template)
+
+    for result in (first, second):
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Preserved project-owned AGENTS.md" in result.stdout
+    assert (project / "AGENTS.md").read_text(encoding="utf-8") == converted
+    assert backups(project) == []
+    assert "zones were migrated" not in state_text(project)
+    assert pending_entries(project) == []
+
+
+def test_update_treats_a_marker_mention_without_zones_as_project_content(
+    setup: tuple[Path, Path],
+) -> None:
+    template, project = setup
+    custom = CUSTOM_CONTRACT + "- We retired the `@orchestra:` zones long ago.\n"
+    write_file(project, "AGENTS.md", custom)
+    commit_all(project, "custom contract")
+
+    result = run_update(project, template)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (project / "AGENTS.md").read_text(encoding="utf-8") == custom
+    assert "zones were migrated" not in state_text(project)
+    entries = pending_entries(project)
+    assert len(entries) == 1
+    assert UNRECOGNIZED_ENTRY in entries[0]
+
+
+def test_update_keeps_a_converted_agents_md_with_crlf_line_endings(
+    setup: tuple[Path, Path],
+) -> None:
+    template, project = setup
+    converted = converted_agents_md().replace("\n", "\r\n").encode("utf-8")
+    write_file(project, "AGENTS.md", converted)
+    commit_all(project, "convert AGENTS.md on Windows")
+
+    result = run_update(project, template)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Preserved project-owned AGENTS.md" in result.stdout
+    assert (project / "AGENTS.md").read_bytes() == converted
+    assert pending_entries(project) == []
+    assert backups(project) == []
+
+
+def test_update_finds_a_contract_committed_before_the_old_updaters_result(
+    setup: tuple[Path, Path],
+) -> None:
+    """A user who ran the old updater and committed its result (as it advised)
+    before the second run still gets the customized text back, from history."""
+    template, project = setup
+    customized = CUSTOM_CONTRACT.encode("utf-8")
+    write_file(project, "AGENTS.md", customized)
+    commit_all(project, "customize the contract")
+    write_file(project, "AGENTS.md", bootstrap_blob("AGENTS.md"))
+    commit_all(project, "chore: update orchestra template (old updater)")
+
+    first = run_update(project, template)
+    second = run_update(project, template)
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert second.returncode == 0, second.stdout + second.stderr
+    saved = backups(project)
+    assert len(saved) == 1
+    assert (saved[0] / "AGENTS.md.committed").read_bytes() == customized
+    entries = pending_entries(project)
+    assert len(entries) == 1
+    assert f"blob `{git_blob_sha(customized)}`" in entries[0]
+    assert "saved it to" not in second.stdout
+
+
+def test_update_does_not_resurface_a_migrated_zoned_agents_md_from_history(
+    setup: tuple[Path, Path],
+) -> None:
+    """A zoned bootstrap in history was migrated and backed up when it was
+    replaced; the committed-history safety net must not record it again."""
+    template, project = setup
+    zoned = (
+        "# Old bootstrap\n\n# @orchestra:template-boundary\n\n"
+        "## Repository Identity\n\nZoned project.\n\n"
+        "# @orchestra:repo-boundary\n\n## Current Project\n\nZoned state.\n"
+    )
+    write_file(project, "AGENTS.md", zoned)
+    commit_all(project, "zoned bootstrap")
+    write_file(project, "AGENTS.md", SKELETON)
+    commit_all(project, "skeleton")
+
+    result = run_update(project, template)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert backups(project) == []
+    assert pending_entries(project) == []
+
+
+def test_update_stops_the_history_walk_at_a_migrated_zoned_agents_md(
+    setup: tuple[Path, Path],
+) -> None:
+    """A contract older than the zoned bootstrap was superseded by it; the
+    walk must end at the zoned file instead of resurfacing that older text."""
+    template, project = setup
+    write_file(project, "AGENTS.md", "# Ancient contract\n\n- an old rule\n")
+    commit_all(project, "ancient contract")
+    write_file(
+        project,
+        "AGENTS.md",
+        "# Old bootstrap\n\n# @orchestra:template-boundary\n\nZoned.\n"
+        "# @orchestra:repo-boundary\n",
+    )
+    commit_all(project, "zoned bootstrap")
+    write_file(project, "AGENTS.md", SKELETON)
+    commit_all(project, "skeleton")
+
+    result = run_update(project, template)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert backups(project) == []
+    assert pending_entries(project) == []
+
+
+def test_update_backup_directories_ignore_themselves(
+    setup: tuple[Path, Path],
+) -> None:
+    """update.sh prints `git add -A`; a backup of an ignored CLAUDE.local.md
+    must not be committed even where .gitignore lacks .orchestra-backup-*/."""
+    template, project = setup
+    gitignore = project / ".gitignore"
+    gitignore.write_text(
+        "".join(
+            line
+            for line in gitignore.read_text(encoding="utf-8").splitlines(True)
+            if ".orchestra-backup" not in line
+        )
+        + "CLAUDE.local.md\n",
+        encoding="utf-8",
+    )
+    commit_all(project, "project gitignore without the backup entry")
+    write_file(project, "CLAUDE.local.md", "# Private notes\n")
+
+    result = run_update(project, template)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    saved = backups(project)
+    assert len(saved) == 1
+    assert (saved[0] / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert (saved[0] / "CLAUDE.local.md").read_text(encoding="utf-8") == (
+        "# Private notes\n"
+    )
+    status = git(project, "status", "--porcelain", "--untracked-files=all").stdout
+    assert ".orchestra-backup" not in status
 
 
 def test_update_backs_up_a_legacy_zoned_agents_md_before_replacing_it(

@@ -299,6 +299,66 @@ def test_install_replaces_a_shipped_agents_md_without_a_backup(tmp_path: Path) -
         assert PENDING_HEADING not in state_text(target)
 
 
+def converted_crlf_agents_md() -> bytes:
+    text = (
+        SKELETON.decode("utf-8")
+        .replace("# Project — Agent Instructions", "# Acme — Agent Instructions")
+        .replace(
+            "_Not initialized — run `/start-project` to convert this file into the\n"
+            "project's own instructions._",
+            "Acme serves invoices.",
+        )
+        .replace(
+            "## Commands\n\n_Not initialized", "## Commands\n\n- uv run pytest\n\n_x"
+        )
+    )
+    return text.replace("\n", "\r\n").encode("utf-8")
+
+
+def test_force_install_keeps_a_converted_agents_md_with_crlf_line_endings(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    converted = converted_crlf_agents_md()
+    (target / "AGENTS.md").write_bytes(converted)
+
+    result = run_install(target, "--force")
+
+    assert result.returncode == 0, result.stderr
+    assert (target / "AGENTS.md").read_bytes() == converted
+    assert instruction_backups(target) == []
+    assert PENDING_HEADING not in state_text(target)
+
+
+def test_install_backup_directories_ignore_themselves(tmp_path: Path) -> None:
+    """Backups may hold never-committed instruction files; each backup
+    directory ignores itself, whatever the project's .gitignore says."""
+    target = tmp_path / "project"
+    init_git_repo(target)
+    (target / "CLAUDE.md").write_text("# Team rules\n", encoding="utf-8")
+    custom_file = target / ".claude/rules/custom.md"
+    custom_file.parent.mkdir(parents=True)
+    custom_file.write_text("custom contract\n", encoding="utf-8")
+
+    result = run_install(target, "--force")
+
+    assert result.returncode == 0, result.stderr
+    backups = sorted(target.glob(".orchestra-backup-*"))
+    assert len(backups) == 2
+    for backup in backups:
+        assert (backup / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    (target / ".gitignore").write_text("", encoding="utf-8")
+    status = subprocess.run(
+        ["git", "-C", str(target), "status", "--porcelain", "--untracked-files=all"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert ".orchestra-backup" not in status
+
+
 def test_install_records_an_earlier_claude_md_backup_once_and_leaves_it(
     tmp_path: Path,
 ) -> None:
@@ -986,6 +1046,22 @@ def test_consistency_check_fails_on_a_shadow_and_only_warns_about_a_parent(
     assert f"WARN: {ancestor} (a parent directory)" in result.stdout
     (target / ".claude/CLAUDE.md").unlink()
     assert run_check(target).returncode == 0
+
+
+def test_consistency_check_accepts_a_converted_agents_md_with_crlf_line_endings(
+    tmp_path: Path,
+) -> None:
+    """A CRLF checkout of a converted file must not be sent to
+    --adopt-unrecognized, which the writer refuses for a converted file."""
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    (target / "AGENTS.md").write_bytes(converted_crlf_agents_md())
+
+    result = run_check(target)
+
+    assert "PASS: Bootstrap references" in result.stdout, result.stdout
+    assert "adopt-unrecognized" not in result.stdout
 
 
 def test_consistency_check_names_the_adoption_step_for_an_unrecognized_agents_md(

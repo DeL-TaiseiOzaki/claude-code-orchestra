@@ -452,6 +452,8 @@ def test_adoption_backs_up_records_and_converts_from_the_reference(
     backup_rel = backup.relative_to(customized).as_posix()
     assert payload["backup_file"] == backup_rel
     assert payload["artifacts"] == [backup_rel, ".claude/STATE.md", "AGENTS.md"]
+    # The backup may hold text never committed; it must not ride a `git add -A`.
+    assert (backup_dir / ".gitignore").read_text(encoding="utf-8") == "*\n"
 
     converted = (customized / "AGENTS.md").read_text(encoding="utf-8")
     for heading in ("## Agent Roles", "## Orchestra References"):

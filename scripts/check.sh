@@ -311,7 +311,7 @@ check "No instruction file shadows AGENTS.md" check_instruction_shadowing
 # --------------------------------------------------------------------------
 # Body of a "## " section (up to the next "## " heading).
 markdown_section() {
-    awk -v h="$2" '$0 == h {found = 1; next} found && /^## / {exit} found {print}' "$1"
+    awk -v h="$2" '{sub(/\r$/, "")} $0 == h {found = 1; next} found && /^## / {exit} found {print}' "$1"
 }
 
 check_bootstrap_references() {
@@ -325,7 +325,7 @@ check_bootstrap_references() {
     local heading formatted=true
     for heading in "## Project" "## Commands" "## Conventions" "## Agent Roles" \
         "## Orchestra References"; do
-        if [[ "$(grep -Fxc "${heading}" "${agents}" || true)" != "1" ]]; then
+        if [[ "$(tr -d '\r' < "${agents}" | grep -Fxc "${heading}" || true)" != "1" ]]; then
             echo "  Root AGENTS.md heading missing or duplicated: ${heading}"
             formatted=false
             ok=false

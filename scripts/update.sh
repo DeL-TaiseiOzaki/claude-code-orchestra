@@ -27,7 +27,6 @@ LOCAL_VERSION_FILE=".claude/orchestra-version"
 TEMPLATE_BOUNDARY="@orchestra:template-boundary"
 REPO_BOUNDARY="@orchestra:repo-boundary"
 LEGACY_BOUNDARY="@orchestra:local-boundary"
-BOUNDARY_LINE="# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # Set to the fetched template once it is cloned (see fetch_template).
@@ -576,6 +575,7 @@ migrate_legacy_native_data() {
 
         if [[ -z "${backup_root}" ]]; then
             backup_root="${PROJECT_ROOT}/.orchestra-backup-native-migration-$(date +%Y%m%d%H%M%S)-$$"
+            make_ignored_backup_dir "${backup_root}"
         fi
         mkdir -p "${backup_root}/.agents" "${canonical}"
         cp -a -- "${legacy}" "${backup_root}/.agents/${name}"
@@ -596,6 +596,7 @@ migrate_legacy_native_data() {
         else
             if [[ -z "${backup_root}" ]]; then
                 backup_root="${PROJECT_ROOT}/.orchestra-backup-native-migration-$(date +%Y%m%d%H%M%S)-$$"
+                make_ignored_backup_dir "${backup_root}"
             fi
             mkdir -p "${backup_root}/.agents"
             cp -a -- "${legacy_state}" "${backup_root}/.agents/STATE.md"
@@ -776,13 +777,6 @@ _strip_trailing_frame() {
     }'
 }
 
-# Print content above the first line matching the given marker, with trailing frame stripped
-_extract_zone_above() {
-    local file="$1"
-    local marker="$2"
-    awk -v m="${marker}" 'index($0, m) { exit } { print }' "${file}" | _strip_trailing_frame
-}
-
 # Print content between marker1 and marker2, with surrounding frames stripped
 _extract_zone_between() {
     local file="$1"
@@ -817,14 +811,6 @@ _detect_format() {
     else
         echo "none"
     fi
-}
-
-# Emit a boundary block (3 lines: ━, marker, ━) to stdout
-_emit_boundary_block() {
-    local marker="$1"
-    echo "${BOUNDARY_LINE}"
-    echo "# ${marker}"
-    echo "${BOUNDARY_LINE}"
 }
 
 migrate_legacy_agent_state() {
@@ -943,9 +929,14 @@ is_bootstrap_blob() {
 }
 
 # Return 0 when the root AGENTS.md was converted by /start-project (or is a
-# hand-edited skeleton): it carries both Orchestra sections.
+# hand-edited skeleton): it carries both Orchestra sections. CRLF line endings
+# are tolerated, as start-project/write_agents_md.py tolerates them.
 is_converted_agents_md() {
-    grep -Fxq "## Agent Roles" "$1" && grep -Fxq "## Orchestra References" "$1"
+    awk '
+        { sub(/\r$/, "") }
+        $0 == "## Agent Roles" { roles = 1 }
+        $0 == "## Orchestra References" { references = 1 }
+        END { exit (roles && references ? 0 : 1) }' "$1"
 }
 
 # Refuse a path that is absolute, contains "..", has a symlinked parent, or
@@ -977,11 +968,19 @@ safe_bootstrap_path() {
     fi
 }
 
+# Create a backup directory that git ignores by itself: a backup may hold an
+# instruction file that was never committed (an ignored CLAUDE.local.md), and
+# the project's .gitignore may lack the .orchestra-backup-*/ entry.
+make_ignored_backup_dir() {
+    mkdir -p -- "$1"
+    [[ -e "$1/.gitignore" ]] || printf '*\n' > "$1/.gitignore"
+}
+
 ensure_instruction_backup_root() {
     if [[ -z "${INSTRUCTION_BACKUP_ROOT}" ]]; then
         INSTRUCTION_BACKUP_ROOT="${PROJECT_ROOT}/.orchestra-backup-instructions-$(date +%Y%m%d%H%M%S)-$$"
     fi
-    mkdir -p -- "${INSTRUCTION_BACKUP_ROOT}"
+    make_ignored_backup_dir "${INSTRUCTION_BACKUP_ROOT}"
 }
 
 # Copy one project file into the backup directory and set LAST_BACKUP to the
@@ -1161,8 +1160,9 @@ AGENTS_MD_FOUND=""
 # Root AGENTS.md is project-owned once /start-project converts it. Cases, in
 # order: missing -> install the skeleton; symlink -> back up, replace, record;
 # the current skeleton -> keep; a shipped template version -> replace without a
-# backup; legacy zone markers (already migrated) -> back up, replace, record;
-# converted -> keep; anything else is a customized contract -> keep, warn, and
+# backup; converted -> keep (whatever text it quotes); a legacy zoned file, as
+# _detect_format reads it (its zones were already migrated) -> back up,
+# replace, record; anything else is a customized contract -> keep, warn, and
 # record once so /start-project can adopt it.
 reconcile_agents_md() {
     header "Reconciling Root AGENTS.md"
@@ -1198,16 +1198,16 @@ reconcile_agents_md() {
         install_skeleton
         UPDATED_FILES+=("AGENTS.md (skeleton)")
         info "AGENTS.md was a shipped template version; replaced it with the skeleton (run /start-project to convert it)."
-    elif grep -Fq '@orchestra:' "${destination}"; then
+    elif is_converted_agents_md "${destination}"; then
+        AGENTS_MD_FOUND="converted"
+        info "Preserved project-owned AGENTS.md; template updates never rewrite it."
+    elif [[ "$(_detect_format "${destination}")" != "none" ]]; then
         AGENTS_MD_FOUND="zoned"
         backup_bootstrap_file "AGENTS.md"
         add_pending_merge_entry "\`AGENTS.md\` (legacy zoned format; its zones were migrated into this file) backed up to \`${LAST_BACKUP}\` and replaced by the skeleton by ${SCRIPT_LABEL} (${REVIEW_LABEL})"
         install_skeleton
         UPDATED_FILES+=("AGENTS.md (skeleton; the zoned file was backed up)")
         warn "Backed up legacy zoned AGENTS.md to ${LAST_BACKUP} and installed the skeleton."
-    elif is_converted_agents_md "${destination}"; then
-        AGENTS_MD_FOUND="converted"
-        info "Preserved project-owned AGENTS.md; template updates never rewrite it."
     else
         AGENTS_MD_FOUND="unrecognized"
         _keep_legacy_path "AGENTS.md" "it is not a shipped template version and has no Orchestra sections; adopt the skeleton with /start-project (write_agents_md.py --adopt-unrecognized)"
@@ -1219,30 +1219,48 @@ reconcile_agents_md() {
 }
 
 # Updaters before this release overwrote AGENTS.md without a backup, and only
-# then asked for a second run. When the working tree holds template content
-# but the committed AGENTS.md is neither a shipped version nor the skeleton,
-# the committed text is the project's own: save it and record it once.
+# then asked for a second run (and to commit). When the working tree holds
+# template content, walk the last COMMITTED_AGENTS_MD_DEPTH committed versions
+# past shipped versions and the skeleton; the first other version decides. A
+# legacy zoned file ends the walk (the migration already moved its zones, and
+# anything older predates it); any other is the project's own text: save it
+# and record it once.
+COMMITTED_AGENTS_MD_DEPTH=10
+newest_committed_project_agents_md() {
+    local commit entry mode type sha skeleton_sha
+    skeleton_sha="$(git hash-object --no-filters -- "${TEMPLATE_SOURCE}/AGENTS.md")"
+    while read -r commit; do
+        entry="$(git -C "${PROJECT_ROOT}" ls-tree "${commit}" -- AGENTS.md 2>/dev/null)" || continue
+        [[ -n "${entry}" ]] || continue
+        read -r mode type sha _ <<< "${entry}"
+        [[ "${type}" == "blob" && ( "${mode}" == "100644" || "${mode}" == "100755" ) ]] || continue
+        [[ "${sha}" != "${skeleton_sha}" ]] || continue
+        manifest_lists "AGENTS.md" "${sha}" && continue
+        # A substitution, not a pipe: under pipefail an early-exiting grep -q
+        # could fail the pipeline and let a zoned blob through.
+        [[ "$(git -C "${PROJECT_ROOT}" cat-file blob "${sha}")" == *"@orchestra:"* ]] && return 1
+        printf '%s %s\n' "${commit}" "${sha}"
+        return 0
+    done < <(git -C "${PROJECT_ROOT}" log -n "${COMMITTED_AGENTS_MD_DEPTH}" --format=%H -- AGENTS.md 2>/dev/null)
+    return 1
+}
+
 save_committed_agents_md() {
     case "${AGENTS_MD_FOUND}" in
         skeleton|shipped) ;;
         *) return 0 ;;
     esac
-    local entry mode type sha skeleton_sha saved
-    entry="$(git -C "${PROJECT_ROOT}" ls-tree HEAD -- AGENTS.md 2>/dev/null)" || return 0
-    [[ -n "${entry}" ]] || return 0
-    read -r mode type sha _ <<< "${entry}"
-    [[ "${type}" == "blob" && ( "${mode}" == "100644" || "${mode}" == "100755" ) ]] || return 0
-    manifest_lists "AGENTS.md" "${sha}" && return 0
-    skeleton_sha="$(git hash-object --no-filters -- "${TEMPLATE_SOURCE}/AGENTS.md")"
-    [[ "${sha}" != "${skeleton_sha}" ]] || return 0
+    local found commit sha saved
+    found="$(newest_committed_project_agents_md)" || return 0
+    read -r commit sha <<< "${found}"
     state_mentions "${sha}" && return 0
 
     ensure_instruction_backup_root
-    saved="${INSTRUCTION_BACKUP_ROOT}/AGENTS.md.HEAD"
+    saved="${INSTRUCTION_BACKUP_ROOT}/AGENTS.md.committed"
     git -C "${PROJECT_ROOT}" cat-file blob "${sha}" > "${saved}"
     saved="${saved#"${PROJECT_ROOT}/"}"
-    add_pending_merge_entry "committed \`AGENTS.md\` (blob \`${sha}\`) differed from every shipped version; saved to \`${saved}\` by ${SCRIPT_LABEL} (${REVIEW_LABEL})"
-    warn "The committed AGENTS.md differed from every shipped version; saved it to ${saved}."
+    add_pending_merge_entry "committed \`AGENTS.md\` (blob \`${sha}\`, commit \`${commit:0:12}\`) differed from every shipped version; saved to \`${saved}\` by ${SCRIPT_LABEL} (${REVIEW_LABEL})"
+    warn "A committed AGENTS.md differed from every shipped version; saved it to ${saved}."
 }
 
 # =============================================================================

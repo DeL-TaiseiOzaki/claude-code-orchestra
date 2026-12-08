@@ -273,6 +273,7 @@ backup_conflicts() {
     [[ ${#CONFLICTS[@]} -gt 0 ]] || return 0
 
     BACKUP_ROOT="${PROJECT_ROOT}/.orchestra-backup-$(date +%Y%m%d%H%M%S)-$$"
+    make_ignored_backup_dir "${BACKUP_ROOT}"
     local path
     for path in "${CONFLICTS[@]}"; do
         mkdir -p "${BACKUP_ROOT}/$(dirname "${path}")"
@@ -394,9 +395,14 @@ is_bootstrap_blob() {
 }
 
 # Return 0 when the root AGENTS.md was converted by /start-project (or is a
-# hand-edited skeleton): it carries both Orchestra sections.
+# hand-edited skeleton): it carries both Orchestra sections. CRLF line endings
+# are tolerated, as start-project/write_agents_md.py tolerates them.
 is_converted_agents_md() {
-    grep -Fxq "## Agent Roles" "$1" && grep -Fxq "## Orchestra References" "$1"
+    awk '
+        { sub(/\r$/, "") }
+        $0 == "## Agent Roles" { roles = 1 }
+        $0 == "## Orchestra References" { references = 1 }
+        END { exit (roles && references ? 0 : 1) }' "$1"
 }
 
 # Refuse a path that is absolute, contains "..", has a symlinked parent, or
@@ -428,11 +434,19 @@ safe_bootstrap_path() {
     fi
 }
 
+# Create a backup directory that git ignores by itself: a backup may hold an
+# instruction file that was never committed (an ignored CLAUDE.local.md), and
+# the project's .gitignore may lack the .orchestra-backup-*/ entry.
+make_ignored_backup_dir() {
+    mkdir -p -- "$1"
+    [[ -e "$1/.gitignore" ]] || printf '*\n' > "$1/.gitignore"
+}
+
 ensure_instruction_backup_root() {
     if [[ -z "${INSTRUCTION_BACKUP_ROOT}" ]]; then
         INSTRUCTION_BACKUP_ROOT="${PROJECT_ROOT}/.orchestra-backup-instructions-$(date +%Y%m%d%H%M%S)-$$"
     fi
-    mkdir -p -- "${INSTRUCTION_BACKUP_ROOT}"
+    make_ignored_backup_dir "${INSTRUCTION_BACKUP_ROOT}"
 }
 
 # Copy one project file into the backup directory and set LAST_BACKUP to the

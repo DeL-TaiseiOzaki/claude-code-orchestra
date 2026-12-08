@@ -219,11 +219,13 @@ def write_fake_cli(
     sleep: float = 0.0,
     argv_log: Path | None = None,
     env_log: Path | None = None,
+    append_to: Path | None = None,
 ) -> Path:
     """Write a fake CLI executable named *name* into *bin_dir*.
 
     Uses ``repr()``/``json.dumps`` to embed arguments as literals so content
     with quotes, braces, or newlines round-trips into the generated script.
+    *append_to*, when given, gets one line appended to simulate an edit.
     """
     script = bin_dir / name
     lines = [
@@ -240,6 +242,10 @@ def write_fake_cli(
         "    import os",
         "    with open(env_log, 'w', encoding='utf-8') as f:",
         "        json.dump({'ORCHESTRA_ROLE': os.environ.get('ORCHESTRA_ROLE')}, f)",
+        f"append_to = {json.dumps(str(append_to) if append_to else '')}",
+        "if append_to:",
+        "    with open(append_to, 'a', encoding='utf-8') as f:",
+        "        f.write('edited by the callee\\n')",
         f"time.sleep({sleep!r})",
         f"sys.stdout.write({stdout!r})",
         f"sys.stderr.write({stderr!r})",
@@ -362,6 +368,80 @@ def test_claude_read_only_switches_permission_mode(tmp_path: Path) -> None:
     assert json.loads(result.stdout)["write_access"] is False
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     assert argv[argv.index("--permission-mode") + 1] == "plan"
+
+
+def test_claude_read_only_run_that_edits_fails(tmp_path: Path) -> None:
+    """Claude's plan mode is a policy too: a recorded edit fails the call,
+    exactly as it does for a plug-in, instead of returning ok: true."""
+    init_git_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_cli(
+        bin_dir,
+        "claude",
+        stdout=claude_envelope("done"),
+        append_to=tmp_path / "tracked.txt",
+    )
+    prompt_file = write_prompt(tmp_path, "Review the design")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "claude", "--prompt-file", str(prompt_file), "--read-only"],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 3, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["edits"]["changed_files"] == ["tracked.txt"]
+    assert payload["error"] == (
+        "read-only run recorded edits to 1 file(s); "
+        "plan mode is a policy, not a sandbox"
+    )
+
+
+def test_claude_read_only_outside_git_is_flagged_unverified(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("done"))
+    prompt_file = write_prompt(tmp_path, "Review the design")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "claude", "--prompt-file", str(prompt_file), "--read-only"],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["edits"]["tracked"] is False
+    assert [
+        w for w in payload["warnings"] if w.startswith("read-only run not verified")
+    ]
+
+
+def test_claude_write_run_reports_its_edits_without_failing(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_cli(
+        bin_dir,
+        "claude",
+        stdout=claude_envelope("done"),
+        append_to=tmp_path / "tracked.txt",
+    )
+    prompt_file = write_prompt(tmp_path, "Edit the file")
+
+    result = run_cli_consult(
+        tmp_path,
+        ["--cli", "claude", "--prompt-file", str(prompt_file)],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["edits"]["changed_files"] == ["tracked.txt"]
 
 
 def test_claude_is_error_envelope_fails_even_on_exit_zero(tmp_path: Path) -> None:
@@ -1624,6 +1704,144 @@ def test_bare_option_terminator_is_refused(tmp_path: Path, cli: str) -> None:
         assert "end option parsing" in payload["error"], terminator
 
 
+# Flags a denylist missed on Claude Code 2.1.339 (each loads code, agents or
+# tools, detaches or moves the run, writes a caller-chosen file, or hides a
+# refused short flag), plus flags that are simply not on the allowlist.
+CLAUDE_REFUSED_PASSTHROUGH = (
+    "--mcp-config=servers.json",
+    "--strict-mcp-config",
+    "--plugin-dir=/tmp/plugins",
+    "--plugin-url=https://example.invalid/p",
+    "--agents={}",
+    "--agent=reviewer",
+    "--debug-file=/tmp/debug.log",
+    "--bg",
+    "--setting-sources=user",
+    "--permission-prompts",
+    "--permission-prompt-tool=x",
+    "--tools=Bash",
+    "--bare",
+    "--restricted",
+    "--cloud",
+    "--safe-mode",
+    "-pc",
+    "-pr",
+    "--worktree",
+    "--teleport",
+    "--from-pr=1",
+    "--session-id=abc",
+    "--fork-session",
+    "--system-prompt=x",
+    "--json-schema={}",
+    # Turns the `--output-format json` envelope into a message array.
+    "--verbose",
+)
+
+
+@pytest.mark.parametrize("flag", CLAUDE_REFUSED_PASSTHROUGH)
+def test_claude_passthrough_outside_the_allowlist_is_refused(
+    tmp_path: Path, flag: str
+) -> None:
+    """Claude Code gains flags every release, so a denylist fails open; only
+    the allowlist reaches it, under --read-only or not, and nothing spawns."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.json"
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("ok"), argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    for extra in ([], ["--read-only"]):
+        result = run_cli_consult(
+            tmp_path,
+            [
+                "--cli",
+                "claude",
+                "--prompt-file",
+                str(prompt_file),
+                *extra,
+                f"--cli-arg={flag}",
+            ],
+            path_prefix=bin_dir,
+        )
+        assert result.returncode == 1, (flag, result.stdout)
+        assert "is refused" in json.loads(result.stdout)["error"], flag
+    assert not argv_log.exists()
+
+
+def test_claude_allowlisted_passthrough_reaches_the_callee(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.json"
+    write_fake_cli(bin_dir, "claude", stdout=claude_envelope("ok"), argv_log=argv_log)
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+    forwarded = [
+        "--max-turns",
+        "8",
+        "--max-budget-usd=2",
+        "--fallback-model",
+        "slow",
+        "--effort",
+        "high",
+        "--append-system-prompt",
+        "be brief",
+    ]
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            "--cli",
+            "claude",
+            "--prompt-file",
+            str(prompt_file),
+            "--read-only",
+            *(f"--cli-arg={arg}" for arg in forwarded),
+        ],
+        path_prefix=bin_dir,
+    )
+
+    assert result.returncode == 0, result.stdout
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert argv[-len(forwarded) - 1 : -1] == forwarded
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--safe-mode",
+        "--plan-mode",
+        "--mcp-config=x",
+        "--setting-sources=x",
+        "--permission-prompts",
+        "--plugin-dir=x",
+        "--agents={}",
+        "--bg",
+        "--cloud",
+        "--debug-file=/tmp/x",
+        "-pc",
+        "-xyz=1",
+    ],
+)
+def test_plugin_denylist_refuses_mode_loading_and_cluster_flags(
+    tmp_path: Path, flag: str
+) -> None:
+    install_profile(tmp_path, "antigravity-system")
+    prompt_file = write_prompt(tmp_path, "Objective: x")
+
+    result = run_cli_consult(
+        tmp_path,
+        [
+            "--cli",
+            "antigravity",
+            "--prompt-file",
+            str(prompt_file),
+            f"--cli-arg={flag}",
+        ],
+    )
+
+    assert result.returncode == 1, result.stdout
+    assert "is refused" in json.loads(result.stdout)["error"], flag
+
+
 def test_exact_denylist_does_not_overmatch(tmp_path: Path) -> None:
     """`mode` is a substring of `--model`; exact entries must not catch
     `--fallback-model`, while `--model` itself keeps its own refusal."""
@@ -2134,6 +2352,63 @@ def test_cli_args_cli_accepts_forwardable_arguments(tmp_path: Path) -> None:
     assert payload["ok"] is True
     assert payload["cli_args"] == ["--max-turns", "8"]
     assert payload["error"] is None
+
+
+def test_cli_args_cli_applies_the_claude_allowlist(tmp_path: Path) -> None:
+    allowed = run_cli_args(
+        tmp_path, "--cli", "claude", "--cli-arg=--max-turns", "--cli-arg", "8"
+    )
+    refused = run_cli_args(tmp_path, "--cli", "claude", "--cli-arg=--worktree")
+    plugin = run_cli_args(tmp_path, "--cli-arg=--worktree")
+
+    assert allowed.returncode == 0, allowed.stdout
+    assert refused.returncode == 1, refused.stdout
+    assert "accepts only" in json.loads(refused.stdout)["error"]
+    # Without --cli claude the plug-in denylist applies, which does not know it.
+    assert plugin.returncode == 0, plugin.stdout
+
+
+def test_claude_passthrough_allowlist_is_documented_where_callers_read(
+    tmp_path: Path,
+) -> None:
+    """The allowlist is read from the refusal itself, so a flag added to
+    cli_args.py without its documentation fails here."""
+    refused = run_cli_args(tmp_path, "--cli", "claude", "--cli-arg=--worktree")
+    listed = json.loads(refused.stdout)["error"].split("accepts only ", 1)[1]
+    flags = listed.removesuffix(" as passthrough").split(", ")
+    help_text = " ".join(
+        subprocess.run(
+            [sys.executable, str(SCRIPT), "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    )
+    documents = {
+        "cli_consult.py --help": help_text,
+        "cli-contract.md": (REPO_ROOT / ".claude/rules/cli-contract.md").read_text(
+            encoding="utf-8"
+        ),
+        "_shared/README.md": (REPO_ROOT / ".claude/skills/_shared/README.md").read_text(
+            encoding="utf-8"
+        ),
+    }
+
+    assert len(flags) >= 1 and all(flag.startswith("--") for flag in flags), flags
+    missing = [
+        f"{name}: {flag}"
+        for name, text in documents.items()
+        for flag in flags
+        if flag not in text
+    ]
+    assert missing == []
+
+
+def test_cli_args_cli_lets_a_negative_number_value_through(tmp_path: Path) -> None:
+    """Only combined *letters* are a cluster; a value such as -10 is data."""
+    result = run_cli_args(tmp_path, "--cli-arg=--offset", "--cli-arg=-10")
+
+    assert result.returncode == 0, result.stdout
 
 
 def test_cli_args_cli_refuses_access_and_owned_flags(tmp_path: Path) -> None:

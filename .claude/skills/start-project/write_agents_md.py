@@ -471,10 +471,11 @@ def _atomic_write(path: Path, text: str, expected_before: str) -> None:
 
 
 def _write_backup(backup: Path, content: str) -> None:
-    """Copy the replaced AGENTS.md into a fresh backup directory; never
-    overwrite an existing one."""
+    """Copy the replaced AGENTS.md into a fresh backup directory that ignores
+    itself (``*``, as the updaters write); never overwrite an existing one."""
     data = content.encode("utf-8")
     backup.parent.mkdir()
+    (backup.parent / ".gitignore").write_text("*\n", encoding="utf-8")
     with backup.open("xb") as handle:
         handle.write(data)
     if backup.read_bytes() != data:

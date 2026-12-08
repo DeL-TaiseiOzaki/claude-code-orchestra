@@ -698,12 +698,14 @@ curl -fsSL https://raw.githubusercontent.com/DeL-TaiseiOzaki/claude-code-orchest
 ```
 
 An older updater overwrites `AGENTS.md` with the template's copy before it
-replaces itself, so an edited contract disappears from the working tree. It is
-still recoverable: when the new updater then finds template content in the
-working tree but a committed `AGENTS.md` that no template version matches, it
-saves the committed text to
-`.orchestra-backup-instructions-*/AGENTS.md.HEAD` and records it under
-`## Pending Instruction Merge`.
+replaces itself, so an edited contract disappears from the working tree, and
+uncommitted edits to it are lost. Committed text is still recoverable: when the
+new updater finds template content in the working tree, it looks through the
+last 10 commits that touched `AGENTS.md` for the newest version no template
+shipped, saves it to `.orchestra-backup-instructions-*/AGENTS.md.committed`,
+and records it under `## Pending Instruction Merge` (a legacy zoned file ends
+the search: its zones were already migrated). This also works if you
+committed the old updater's result before running the new one.
 
 **Upgrading from v1.0.0 or earlier:** the first `./scripts/update.sh` run still
 executes your old updater, which deletes `.gemini/` (and, in v1.0.0, also

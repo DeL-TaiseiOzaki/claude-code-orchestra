@@ -27,11 +27,12 @@ CLI's native flag (claude ``--permission-mode plan``, a plug-in's
 ``read_only_args`` plus, when the profile declares them, session deny rules
 sent through its ``settings_flag``; Antigravity ``--mode plan --settings
 <json>``), so the granted access is visible in the call. A plug-in without
-``read_only_args`` refuses the flag. A plug-in's read-only mode can be a policy
-rather than a sandbox, so a read-only plug-in run that recorded edits fails
-the call. ``--add-dir DIR`` (repeatable) adds an existing directory, such as
+``read_only_args`` refuses the flag. A read-only mode is a policy rather than
+a sandbox, so a read-only run of any callee that recorded edits fails the
+call. ``--add-dir DIR`` (repeatable) adds an existing directory, such as
 media outside the repository, to the callee's workspace as an absolute path.
-``--cli-arg`` passthrough is screened by ``cli_args.py``.
+``--cli-arg`` passthrough is screened by ``cli_args.py`` (an allowlist for
+claude, a denylist of access, loading, and wrapper-owned flags for plug-ins).
 
 Because the default is unrestricted, every run is bracketed by an
 ``edit_provenance`` snapshot and the resulting ``edits`` object names the
@@ -443,7 +444,7 @@ def build_headless_argv(
 
 
 def _read_only_violation(edits: dict) -> str | None:
-    """Fail a read-only plug-in run that recorded edits anyway."""
+    """Fail a read-only run (any callee) that recorded edits anyway."""
     if not edits.get("tracked") or edits.get("files_total", 0) <= 0:
         return None
     return (
@@ -484,7 +485,7 @@ def _build_parser() -> JsonArgumentParser:
             "its native flag (claude: --permission-mode plan; antigravity: "
             "--mode plan plus session deny rules for write_file, command, mcp, "
             "read_url and execute_url via --settings). A plug-in without a "
-            "read-only mapping refuses the flag; a plug-in read-only run that "
+            "read-only mapping refuses the flag; any read-only run that "
             "records edits fails."
         ),
     )
@@ -557,10 +558,10 @@ def _build_parser() -> JsonArgumentParser:
         help=(
             "Forward one extra argument to the callee (repeatable). A value "
             "starting with '-' must use the '=' form, which argparse can "
-            "read: --cli-arg=--max-turns --cli-arg 8. Access flags "
-            "(permission, sandbox, --mode, --settings), --model, flags the "
-            "wrapper sets itself (prompt, output format, --add-dir, session, "
-            "the callee's own timeout), --log-file and a lone -- are refused."
+            "read: --cli-arg=--max-turns --cli-arg 8. claude accepts only "
+            "--max-turns, --max-budget-usd, --fallback-model, --effort and "
+            "--append-system-prompt; a plug-in refuses access, loading and "
+            "wrapper-owned flags (see cli_args.py)."
         ),
     )
     parser.add_argument(
@@ -662,7 +663,10 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
         add_dir_supported = headless is not None and headless.add_dir_flag is not None
 
     # --- Validate passthrough arguments against what this callee's argv owns ---
-    cli_arg_error = cli_args.validate_cli_args(args.cli_arg, owned_flags(profile))
+    allowed = cli_args.CLAUDE_ALLOWED_FLAGS if profile is None else None
+    cli_arg_error = cli_args.validate_cli_args(
+        args.cli_arg, owned_flags(profile), allowed
+    )
     if cli_arg_error:
         _emit({"ok": False, "cli": args.cli, "error": cli_arg_error})
         return EXIT_BAD_ARGS
@@ -876,13 +880,13 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
             status, denied_actions = agy_run.status, agy_run.denied_actions
             envelope_error = agy_run.error
             warnings.extend(agy_run.warnings)
-        if args.read_only:
-            read_only_error = _read_only_violation(edits)
-            if not edits.get("tracked"):
-                warnings.append(
-                    "read-only run not verified: edit provenance unavailable "
-                    f"({edits.get('reason')})"
-                )
+    if args.read_only:
+        read_only_error = _read_only_violation(edits)
+        if not edits.get("tracked"):
+            warnings.append(
+                "read-only run not verified: edit provenance unavailable "
+                f"({edits.get('reason')})"
+            )
 
     artifacts = [
         _repo_relative(prompt_path, project_root),

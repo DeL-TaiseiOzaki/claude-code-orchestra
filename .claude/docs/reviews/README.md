@@ -2,7 +2,8 @@
 
 Durable review output: Fable (Tier 3) arbitration and final-review notes, and
 audit records produced by a review sweep. Project-owned, so the updater never
-overwrites this directory.
+overwrites this directory, and the template ships nothing here but this README:
+every note is the project's own record.
 
 ## What belongs here
 

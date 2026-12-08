@@ -125,12 +125,14 @@ Caveats:
   It is **not** a read boundary: `agy` 1.5.14 read `/tmp` without it.
 - `--resume` is refused: `agy` accepts `--conversation` but does not restore
   history in print mode, so a multi-turn consultation re-sends its own context.
-- `--cli-arg` refuses `--mode`, `--settings`, `--output-format`, `--model`
-  (use the wrapper's `--model`, `--family` or `--top`), `--add-dir`,
-  `--print-timeout`, `--log-file`, `--sandbox`, `--dangerously-*`, other
-  permission flags, session flags (`--conversation`, `--resume`,
-  `--continue`), remote flags, and a lone `--`. Use the wrapper's own flags;
-  the rules live in `.claude/skills/_shared/cli_args.py`.
+- `--cli-arg` refuses `--mode` and any other `...mode` flag, `--settings`,
+  `--output-format`, `--model` (use the wrapper's `--model`, `--family` or
+  `--top`), `--add-dir`, `--print-timeout`, `--log-file`, `--debug-file`,
+  `--sandbox`, `--dangerously-*`, other permission, MCP, and settings flags,
+  flags that load plug-ins, agents, or tools or detach the run, session flags
+  (`--conversation`, `--resume`, `--continue`), remote flags, combined
+  single-dash letters such as `-pc`, and a lone `--`. Use the wrapper's own
+  flags; the rules live in `.claude/skills/_shared/cli_args.py`.
 - A composed prompt over 128 KiB is refused with exit `1`; pass file paths
   instead of inlining large drafts.
 - Each run leaves conversation and log artifacts under
