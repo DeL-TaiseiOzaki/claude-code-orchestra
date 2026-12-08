@@ -5,10 +5,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from orchestra_fixture import legacy_blob
+from orchestra_fixture import bootstrap_blob, git_blob_sha, legacy_blob
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.sh"
+SKELETON = (REPO_ROOT / "AGENTS.md").read_bytes()
+PENDING_HEADING = "## Pending Instruction Merge"
+REVIEW_LABEL = "project instructions, review for merge into AGENTS.md"
 # Blob SHAs of files that v1.0.0 shipped and the template no longer does.
 V1_CODEX_CONFIG = "ff965e74bf4b8890739dd8e4e8d27615e35b25f2"
 V1_AGENTS_ADAPTER = "c8e14f0d9ff8268c182103626de63f55c0696484"
@@ -90,6 +93,14 @@ def run_update(
     )
 
 
+def state_text(target: Path) -> str:
+    return (target / ".claude/STATE.md").read_text(encoding="utf-8")
+
+
+def instruction_backups(target: Path) -> list[Path]:
+    return list(target.glob(".orchestra-backup-instructions-*"))
+
+
 def find_debris(root: Path) -> list[Path]:
     """Locate any leftover stage-and-swap artifacts under root (excluding .git)."""
     debris: list[Path] = []
@@ -123,8 +134,12 @@ def test_install_adds_complete_template_without_overwriting_project_version(
     assert not (target / ".agents").exists()
     assert (target / ".claude/rules/tiers.md").is_file()
     assert not (target / ".codex").exists()
-    assert "## Skill Catalog" in (target / "AGENTS.md").read_text(encoding="utf-8")
-    assert not (target / ".claude/rules/orchestration.md").exists()
+    # Template policy lives under .claude/rules/; the root file is the skeleton
+    # the project converts with /start-project.
+    assert (target / ".claude/rules/orchestration.md").is_file()
+    assert (target / ".claude/skills/start-project/SKILL.md").is_file()
+    assert not (target / ".claude/skills/init").exists()
+    assert (target / "AGENTS.md").read_bytes() == SKELETON
     assert (target / ".claude/rules").is_dir()
     assert (target / ".claude/skills").is_dir()
     assert (target / ".claude/agents").is_dir()
@@ -133,9 +148,9 @@ def test_install_adds_complete_template_without_overwriting_project_version(
     assert not (target / "AGENTS.md").is_symlink()
     # Claude Code reads AGENTS.md only when no CLAUDE.md shadows it, so the
     # installer must never create one.
-    assert not (target / "CLAUDE.md").exists()
-    assert not (target / "CLAUDE.md").is_symlink()
-    assert not (target / ".claude/CLAUDE.md").exists()
+    for name in ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"):
+        assert not (target / name).exists(), name
+        assert not (target / name).is_symlink(), name
     assert {path.name for path in (target / ".claude").iterdir()} == {
         "orchestra-version",
         "settings.json",
@@ -156,67 +171,162 @@ def test_install_adds_complete_template_without_overwriting_project_version(
     assert (target / ".claude/STATE.md").is_file()
     assert "@orchestra:" not in (target / "AGENTS.md").read_text(encoding="utf-8")
     gitignore = (target / ".gitignore").read_text(encoding="utf-8")
+    # Ignoring CLAUDE.local.md would hide a file that silently disables AGENTS.md.
+    assert "CLAUDE.local.md" not in gitignore
     assert ".claude/logs/" in gitignore
     assert ".claude/checkpoints/" in gitignore
     assert ".orchestra-backup-*/" in gitignore
 
 
-def test_install_preserves_existing_claude_md_in_shared_state(tmp_path: Path) -> None:
-    target = tmp_path / "project"
-    init_git_repo(target)
-    existing_content = "# Existing instructions\n\nKeep this project rule.\n"
-    (target / "CLAUDE.md").write_text(existing_content, encoding="utf-8")
-
-    result = run_install(target)
-
-    assert result.returncode == 0, result.stderr
-    installed = (target / ".claude/STATE.md").read_text(encoding="utf-8")
-    assert installed.count(existing_content.strip()) == 1
-    assert existing_content.strip() not in (target / "AGENTS.md").read_text(
-        encoding="utf-8"
-    )
-
-
-def test_install_moves_an_existing_claude_md_aside_with_a_warning(
+def test_install_backs_up_and_removes_claude_instruction_files(
     tmp_path: Path,
 ) -> None:
-    """A CLAUDE.md left in place would load instead of AGENTS.md, so it is
-    renamed — never deleted — and the user is told why."""
+    """Claude Code skips AGENTS.md while any CLAUDE.md-family file exists, so
+    install backs each one up, records it for /start-project, and removes it
+    without a prompt, printing where the backup went."""
     target = tmp_path / "project"
     init_git_repo(target)
-    existing_content = "# Existing instructions\n\nKeep this project rule.\n"
-    (target / "CLAUDE.md").write_text(existing_content, encoding="utf-8")
+    contents = {
+        "CLAUDE.md": "# Existing instructions\n\nKeep this project rule.\n",
+        "CLAUDE.local.md": "# My local notes\n",
+        ".claude/CLAUDE.md": "# Nested instructions\n",
+    }
+    for name, content in contents.items():
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text(content, encoding="utf-8")
 
     result = run_install(target)
 
     assert result.returncode == 0, result.stderr
-    assert not (target / "CLAUDE.md").exists()
-    backup = target / "CLAUDE.md.pre-agents-md.bak"
-    assert backup.read_text(encoding="utf-8") == existing_content
-    output = result.stdout + result.stderr
-    assert "CLAUDE.md.pre-agents-md.bak" in output
-    assert "instead of AGENTS.md" in output
+    backups = instruction_backups(target)
+    assert len(backups) == 1
+    state = state_text(target)
+    assert state.count(PENDING_HEADING) == 1
+    for name, content in contents.items():
+        assert not (target / name).exists(), name
+        assert (backups[0] / name).read_text(encoding="utf-8") == content
+        backup_rel = f"{backups[0].name}/{name}"
+        assert f"Backed up {name} to {backup_rel}" in result.stdout
+        assert (
+            f"`{name}` backed up to `{backup_rel}` and removed by "
+            f"scripts/install.sh ({REVIEW_LABEL})"
+        ) in state
+    # The content stays in the backup; neither the bootstrap nor STATE.md
+    # receives a copy of it.
+    assert (target / "AGENTS.md").read_bytes() == SKELETON
+    assert "Keep this project rule." not in state
+    validate = subprocess.run(
+        [
+            "python3",
+            str(target / ".claude/skills/_shared/validate_doc.py"),
+            "--contract",
+            "state-doc",
+            "--file",
+            str(target / ".claude/STATE.md"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert validate.returncode == 0, validate.stdout
 
 
-def test_install_keeps_an_earlier_claude_md_backup(tmp_path: Path) -> None:
-    """Re-running the installer must not overwrite a backup it made before."""
+def test_install_keeps_a_claude_md_that_only_imports_agents_md(tmp_path: Path) -> None:
+    target = tmp_path / "project"
+    init_git_repo(target)
+    (target / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+    result = run_install(target)
+
+    assert result.returncode == 0, result.stderr
+    assert (target / "CLAUDE.md").read_text(encoding="utf-8") == "@AGENTS.md\n"
+    assert "Kept CLAUDE.md: it only imports @AGENTS.md" in result.stdout
+    assert instruction_backups(target) == []
+    assert PENDING_HEADING not in state_text(target)
+
+
+def test_install_backs_up_an_existing_agents_md_before_installing_the_skeleton(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "project"
+    init_git_repo(target)
+    (target / "AGENTS.md").write_text("# Our Codex notes\n", encoding="utf-8")
+
+    result = run_install(target)
+
+    assert result.returncode == 0, result.stderr
+    assert (target / "AGENTS.md").read_bytes() == SKELETON
+    backups = instruction_backups(target)
+    assert len(backups) == 1
+    assert (backups[0] / "AGENTS.md").read_text(
+        encoding="utf-8"
+    ) == "# Our Codex notes\n"
+    assert (
+        f"`AGENTS.md` backed up to `{backups[0].name}/AGENTS.md` and replaced by "
+        "the skeleton by scripts/install.sh"
+    ) in state_text(target)
+
+
+def test_install_replaces_a_shipped_agents_md_without_a_backup(tmp_path: Path) -> None:
+    """A byte-identical copy of a shipped AGENTS.md is template content, so it
+    is replaced silently; a converted one belongs to the project and is kept."""
+    shipped = tmp_path / "shipped"
+    converted = tmp_path / "converted"
+    for target in (shipped, converted):
+        init_git_repo(target)
+    (shipped / "AGENTS.md").write_bytes(bootstrap_blob("AGENTS.md"))
+    converted_text = (
+        SKELETON.decode("utf-8")
+        .replace("# Project — Agent Instructions", "# Acme — Agent Instructions")
+        .replace(
+            "_Not initialized — run `/start-project` to convert this file into the\n"
+            "project's own instructions._",
+            "Acme serves invoices.",
+        )
+    )
+    assert converted_text.encode("utf-8") != SKELETON
+    (converted / "AGENTS.md").write_text(converted_text, encoding="utf-8")
+
+    shipped_result = run_install(shipped)
+    converted_result = run_install(converted)
+
+    assert shipped_result.returncode == 0, shipped_result.stderr
+    assert converted_result.returncode == 0, converted_result.stderr
+    assert (shipped / "AGENTS.md").read_bytes() == SKELETON
+    assert (converted / "AGENTS.md").read_text(encoding="utf-8") == converted_text
+    for target in (shipped, converted):
+        assert instruction_backups(target) == []
+        assert PENDING_HEADING not in state_text(target)
+
+
+def test_install_records_an_earlier_claude_md_backup_once_and_leaves_it(
+    tmp_path: Path,
+) -> None:
+    """Earlier releases moved CLAUDE.md aside to CLAUDE.md.pre-agents-md.bak*.
+    Those files are recorded for review once, and never moved or rewritten."""
     target = tmp_path / "project"
     init_git_repo(target)
     (target / "CLAUDE.md.pre-agents-md.bak").write_text("first\n", encoding="utf-8")
     (target / "CLAUDE.md").write_text("second\n", encoding="utf-8")
 
-    result = run_install(target)
+    first = run_install(target)
+    second = run_install(target, "--force")
 
-    assert result.returncode == 0, result.stderr
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
     assert (target / "CLAUDE.md.pre-agents-md.bak").read_text(
         encoding="utf-8"
     ) == "first\n"
-    extra = [
-        path
-        for path in target.glob("CLAUDE.md.pre-agents-md.bak.*")
-        if path.read_text(encoding="utf-8") == "second\n"
-    ]
-    assert len(extra) == 1
+    state = state_text(target)
+    assert state.count("`CLAUDE.md.pre-agents-md.bak`") == 1
+    assert (
+        "`CLAUDE.md.pre-agents-md.bak` was moved aside by an earlier install or "
+        f"update and is left in place ({REVIEW_LABEL})"
+    ) in state
+    backups = instruction_backups(target)
+    assert len(backups) == 1
+    assert (backups[0] / "CLAUDE.md").read_text(encoding="utf-8") == "second\n"
+    assert list(target.glob("CLAUDE.md.pre-agents-md.bak.*")) == []
 
 
 def test_install_refuses_template_owned_path_conflicts_by_default(
@@ -302,28 +412,47 @@ def test_force_install_backs_up_existing_native_subagents_and_skills(
     assert (target / ".claude/agents/general-purpose-opus.md").is_file()
 
 
+def test_install_skips_python_bytecode_from_the_source_tree(tmp_path: Path) -> None:
+    template = build_template_repo(tmp_path)
+    for directory in (".claude/skills/_shared", ".claude/hooks"):
+        cache = template / directory / "__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "x.pyc").write_bytes(b"\x00")
+    (template / ".claude/hooks/stray.pyc").write_bytes(b"\x00")
+    target = tmp_path / "project"
+    init_git_repo(target)
+
+    result = run_install(target, script=template / "scripts/install.sh")
+
+    assert result.returncode == 0, result.stderr
+    assert (target / ".claude/skills/_shared").is_dir()
+    assert list((target / ".claude").rglob("__pycache__")) == []
+    assert list((target / ".claude").rglob("*.pyc")) == []
+
+
 def test_install_retires_a_legacy_claude_md_symlink(tmp_path: Path) -> None:
-    """Pre-2.0 installs shipped CLAUDE.md as a symlink to AGENTS.md. AGENTS.md
-    is the only root contract now, so the link is reported as a conflict and
-    only removed once the user accepts the backup."""
+    """Pre-2.0 installs shipped CLAUDE.md as a symlink to AGENTS.md. Any
+    CLAUDE.md now disables AGENTS.md, so the link is backed up as a link and
+    removed without a prompt -- never written through."""
     target = tmp_path / "project"
     init_git_repo(target)
     (target / "AGENTS.md").write_text("# Old bootstrap\n", encoding="utf-8")
     (target / "CLAUDE.md").symlink_to("AGENTS.md")
 
-    refused = run_install(target)
-    assert refused.returncode == 2
-    assert "CLAUDE.md" in refused.stdout + refused.stderr
-
-    result = run_install(target, "--force")
+    result = run_install(target)
 
     assert result.returncode == 0, result.stderr
     assert not (target / "CLAUDE.md").exists()
     assert not (target / "CLAUDE.md").is_symlink()
-    assert "## Skill Catalog" in (target / "AGENTS.md").read_text(encoding="utf-8")
-    backups = list(target.glob(".orchestra-backup-*"))
+    backups = instruction_backups(target)
     assert len(backups) == 1
-    assert (backups[0] / "CLAUDE.md").is_symlink()
+    assert os.readlink(backups[0] / "CLAUDE.md") == "AGENTS.md"
+    # The old AGENTS.md is neither shipped nor converted: backed up, replaced.
+    assert (backups[0] / "AGENTS.md").read_text(encoding="utf-8") == "# Old bootstrap\n"
+    assert (target / "AGENTS.md").read_bytes() == SKELETON
+    state = state_text(target)
+    assert "legacy symlink to AGENTS.md, no merge needed" in state
+    assert "`AGENTS.md` backed up to" in state
 
 
 def test_install_preserves_existing_settings_and_writes_merge_candidate(
@@ -600,20 +729,23 @@ def test_update_migrates_legacy_claude_zones_into_shared_state(tmp_path: Path) -
     update_result = run_update(target, template)
 
     assert update_result.returncode == 0, update_result.stderr
-    # The zones are migrated first, then the file that would shadow AGENTS.md is
-    # moved aside instead of being deleted or re-installed.
+    # The zones are migrated first; then the file that would shadow AGENTS.md
+    # is backed up whole and removed.
     assert not (target / "CLAUDE.md").exists()
     assert not (target / "CLAUDE.md").is_symlink()
-    backup = target / "CLAUDE.md.pre-agents-md.bak"
-    assert "Legacy project." in backup.read_text(encoding="utf-8")
-    migrated = (target / ".claude/STATE.md").read_text(encoding="utf-8")
+    backups = instruction_backups(target)
+    assert len(backups) == 1
+    assert "Legacy project." in (backups[0] / "CLAUDE.md").read_text(encoding="utf-8")
+    migrated = state_text(target)
     assert "Legacy project." in migrated
     assert legacy_state.strip() in migrated
-    assert "Legacy project." not in (target / "AGENTS.md").read_text(encoding="utf-8")
-    assert "## Skill Catalog" in (target / "AGENTS.md").read_text(encoding="utf-8")
+    # An AGENTS.md that is neither shipped nor converted is the project's own:
+    # kept as it is and recorded for /start-project to adopt.
+    assert (target / "AGENTS.md").read_text(encoding="utf-8") == "# Old CLI bootstrap\n"
+    assert "`AGENTS.md` is not a shipped template version" in migrated
 
 
-def test_update_moves_a_plain_claude_md_aside(tmp_path: Path) -> None:
+def test_update_backs_up_a_plain_claude_md(tmp_path: Path) -> None:
     """Earlier templates installed a real CLAUDE.md with no boundary markers.
     It has nothing to migrate, but it still shadows AGENTS.md."""
     template = build_template_repo(tmp_path)
@@ -627,10 +759,15 @@ def test_update_moves_a_plain_claude_md_aside(tmp_path: Path) -> None:
 
     assert update_result.returncode == 0, update_result.stderr
     assert not (target / "CLAUDE.md").exists()
-    assert (target / "CLAUDE.md.pre-agents-md.bak").read_text(
+    backups = instruction_backups(target)
+    assert len(backups) == 1
+    assert (backups[0] / "CLAUDE.md").read_text(
         encoding="utf-8"
     ) == "# Old main contract\n"
-    assert "instead of AGENTS.md" in update_result.stdout + update_result.stderr
+    assert "Claude Code skips AGENTS.md while it exists" in update_result.stdout
+    assert f"`CLAUDE.md` backed up to `{backups[0].name}/CLAUDE.md`" in state_text(
+        target
+    )
 
 
 def test_update_leaves_no_stage_and_swap_debris_and_syncs_safe_dirs(
@@ -807,3 +944,89 @@ def test_a_freshly_installed_project_passes_its_own_consistency_check(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "FAIL" not in result.stdout
+
+
+def run_check(target: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(target / "scripts/check.sh")],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_consistency_check_tolerates_an_agents_md_import_shim(tmp_path: Path) -> None:
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    (target / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+    result = run_check(target)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS: No instruction file shadows AGENTS.md" in result.stdout
+
+
+def test_consistency_check_fails_on_a_shadow_and_only_warns_about_a_parent(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    ancestor = tmp_path / "CLAUDE.md"
+    ancestor.write_text("# Workspace rules\n", encoding="utf-8")
+    # A nested file imports .claude/AGENTS.md, so it shadows the root file.
+    (target / ".claude/CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+    result = run_check(target)
+
+    assert result.returncode == 1
+    assert "FAIL: No instruction file shadows AGENTS.md" in result.stdout
+    assert ".claude/CLAUDE.md makes Claude Code skip AGENTS.md" in result.stdout
+    assert f"WARN: {ancestor} (a parent directory)" in result.stdout
+    (target / ".claude/CLAUDE.md").unlink()
+    assert run_check(target).returncode == 0
+
+
+def test_consistency_check_names_the_adoption_step_for_an_unrecognized_agents_md(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    (target / "AGENTS.md").write_text("# Our own contract\n", encoding="utf-8")
+
+    result = run_check(target)
+
+    assert result.returncode == 1
+    assert "FAIL: Bootstrap references" in result.stdout
+    assert "write_agents_md.py --adopt-unrecognized" in result.stdout
+
+
+def test_consistency_check_requires_the_skeleton_in_the_manifest_only_where_it_exists(
+    tmp_path: Path,
+) -> None:
+    """The manifest ships with the template repository only. Where it exists,
+    the skeleton must be listed in it; downstream, the check does not apply."""
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    assert not (target / "scripts/bootstrap-template-blobs.txt").exists()
+    manifest = (REPO_ROOT / "scripts/bootstrap-template-blobs.txt").read_text(
+        encoding="utf-8"
+    )
+    skeleton_line = f"AGENTS.md\t{git_blob_sha(SKELETON)}\n"
+    assert skeleton_line in manifest
+    (target / "scripts/bootstrap-template-blobs.txt").write_text(
+        manifest.replace(skeleton_line, ""), encoding="utf-8"
+    )
+
+    unlisted = run_check(target)
+    (target / "scripts/bootstrap-template-blobs.txt").write_text(
+        manifest, encoding="utf-8"
+    )
+    listed = run_check(target)
+
+    assert unlisted.returncode == 1
+    assert "is not listed in scripts/bootstrap-template-blobs.txt" in unlisted.stdout
+    assert listed.returncode == 0, listed.stdout + listed.stderr
