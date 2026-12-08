@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report stack *evidence* and agent-bootstrap integrity for /init.
+"""Report stack *evidence* and agent-bootstrap integrity for /start-project.
 
 This script deliberately does **not** infer commands, tools, or a stack.  It
 reports which manifest and which key each fact came from and lets the agent
@@ -14,7 +14,18 @@ script that guesses is worse than prose; manifests are parsed with ``tomllib`` /
 
 An unreadable or malformed manifest is a ``warnings`` entry and never a
 traceback, and ``evidence.unparsed_manifests`` keeps "present but not parsed"
-distinguishable from "parsed and empty".
+distinguishable from "parsed and empty". Without ``tomllib`` (Python 3.10) or
+``tomli``, ``pyproject.toml`` is a ``warnings`` entry as well.
+
+The bootstrap half reports ``agents_md_state`` (``skeleton`` before
+``/start-project`` converts the root ``AGENTS.md``, ``converted`` after,
+``unrecognized`` for a file without the carried Orchestra sections, or
+``missing``) and ``instruction_shadowing``: ``CLAUDE.md``, ``CLAUDE.local.md``,
+or ``.claude/CLAUDE.md`` in the project (``owned``) or a parent directory
+(``ancestor``) makes Claude Code skip ``AGENTS.md``. An owned one fails the
+``no_claude_md_shadow`` marker; an ancestor one is a ``bootstrap_warnings``
+entry, since the project cannot remove it. A regular file that only imports
+``@AGENTS.md`` is listed as ``shim`` and is not a failure.
 
 Usage:
     python3 detect_stack.py
@@ -23,16 +34,33 @@ Usage:
 Exit codes:
     0  normal (read ``warnings`` — evidence may be partial)
     1  bad arguments, including a --project-root that is not a directory
-    2  agent bootstrap or shared state is invalid; ``error`` names the markers
+    2  agent bootstrap or shared state is invalid, or an owned CLAUDE.md-family
+       file shadows AGENTS.md; ``error`` names the markers
 """
 
 import argparse
 import json
 import re
 import sys
-import tomllib
 from pathlib import Path
 from typing import NoReturn
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 has no tomllib; fall back to tomli
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore[assignment]
+
+# The AGENTS.md model lives in the sibling writer. Isolated mode (python3 -I)
+# leaves the script's own directory off sys.path; appending it keeps the import
+# working there without letting this directory shadow a standard-library module.
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.append(_SCRIPT_DIR)
+
+from write_agents_md import classify_agents_md, find_instruction_shadows  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
 
@@ -174,6 +202,9 @@ def collect_pyproject(root: Path, evidence: Evidence) -> None:
     if text is None:
         evidence.warn(manifest, error or "unreadable")
         return
+    if tomllib is None:
+        evidence.warn(manifest, "TOML parsing needs Python 3.11+ or the tomli package")
+        return
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -303,50 +334,56 @@ def detect_ci(root: Path) -> list[dict]:
     return found
 
 
-def detect_agent_bootstrap(root: Path) -> tuple[dict[str, bool], list[str]]:
-    """Verify the root bootstrap files, the native runtime directories, and
-    shared state.
+CLI_CONTRACT = Path(".claude") / "rules" / "cli-contract.md"
+CLI_CONTRACT_HEADING_RE = re.compile(r"^## Cross-CLI Subagent Invocation$", re.M)
+
+
+def detect_agent_bootstrap(root: Path) -> tuple[dict, list[str]]:
+    """Verify the root bootstrap, the native runtime directories, shared state,
+    and that no instruction file shadows ``AGENTS.md``.
 
     This mirrors ``scripts/check.sh``: ``.claude/agents`` and ``.claude/skills``
     are real directories, and a missing one disables native auto-discovery
-    entirely, so /init must not report success while either is absent.
+    entirely, so /start-project must not report success while either is absent.
 
-    ``no_claude_md_shadow`` is the inverse marker: Claude Code reads the root
-    ``AGENTS.md`` only when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or
-    ``CLAUDE.local.md`` is present, so any of those files silently disables the
-    whole contract.
+    ``no_claude_md_shadow`` is false while the project owns a ``CLAUDE.md``,
+    ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` that is not an ``@AGENTS.md``
+    shim: Claude Code reads the root ``AGENTS.md`` only when none of them
+    exists, so any of those files silently disables the whole bootstrap.
 
-    ``cli_subagent_contract`` is true when the root ``AGENTS.md`` is a file and
-    carries the ``## Cross-CLI Subagent Invocation`` heading: the CLI-executor
-    contract lives in that one file, since the template ships no
-    ``.agents/AGENTS.md``.
+    ``cli_subagent_contract`` is true when ``.claude/rules/cli-contract.md`` is
+    a file and carries the ``## Cross-CLI Subagent Invocation`` heading.
+
+    Returns ``(details, failed_markers)``.
     """
     agents_md = root / "AGENTS.md"
-    agents_text, _ = _read_text(agents_md) if agents_md.is_file() else (None, None)
+    agents_real = agents_md.is_file() and not agents_md.is_symlink()
+    agents_text, _ = _read_text(agents_md) if agents_real else (None, None)
     state_md = root / ".claude" / "STATE.md"
     state_text, _ = _read_text(state_md) if state_md.is_file() else (None, None)
+    contract = root / CLI_CONTRACT
+    contract_text, _ = _read_text(contract) if contract.is_file() else (None, None)
+    shadows = find_instruction_shadows(root)
     status = {
-        "agents_md": agents_md.is_file() and not agents_md.is_symlink(),
-        "no_claude_md_shadow": not _claude_md_shadows(root),
+        "agents_md": agents_real,
+        "no_claude_md_shadow": not shadows["owned"],
         "state_md": state_text is not None and "# Agent State" in state_text,
         "claude_agents_dir": _is_runtime_dir(root, "agents"),
         "claude_skills_dir": _is_runtime_dir(root, "skills"),
-        "cli_subagent_contract": agents_text is not None
-        and CLI_CONTRACT_HEADING_RE.search(agents_text) is not None,
+        "cli_subagent_contract": contract_text is not None
+        and CLI_CONTRACT_HEADING_RE.search(contract_text) is not None,
     }
-    return status, [name for name, ok in status.items() if not ok]
-
-
-CLI_CONTRACT_HEADING_RE = re.compile(r"^## Cross-CLI Subagent Invocation$", re.M)
-CLAUDE_MD_SHADOW_PATHS = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
-
-
-def _claude_md_shadows(root: Path) -> bool:
-    """True when a file Claude Code prefers over AGENTS.md exists in the repo."""
-    return any(
-        (root / relative).exists() or (root / relative).is_symlink()
-        for relative in CLAUDE_MD_SHADOW_PATHS
-    )
+    details = {
+        "agent_bootstrap": status,
+        "agents_md_state": classify_agents_md(agents_text),
+        "instruction_shadowing": shadows,
+        "bootstrap_warnings": [
+            f"{path} makes Claude Code skip AGENTS.md for this project; "
+            "remove it or replace its content with '@AGENTS.md'"
+            for path in shadows["ancestor"]
+        ],
+    }
+    return details, [name for name, ok in status.items() if not ok]
 
 
 def _is_runtime_dir(root: Path, name: str) -> bool:
@@ -367,7 +404,7 @@ def build_report(root: Path) -> tuple[dict, list[str]]:
         "package_managers": managers,
         "manifests": manifests,
         "evidence": evidence.as_dict(),
-        "agent_bootstrap": bootstrap,
+        **bootstrap,
         "warnings": evidence.warnings,
         "artifacts": [],
     }
@@ -376,7 +413,8 @@ def build_report(root: Path) -> tuple[dict, list[str]]:
 
 def main() -> int:
     parser = JsonArgumentParser(
-        description="Report stack evidence + agent bootstrap integrity for /init",
+        description="Report stack evidence + agent bootstrap integrity for "
+        "/start-project",
     )
     parser.add_argument(
         "--project-root",

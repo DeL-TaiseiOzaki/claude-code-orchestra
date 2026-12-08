@@ -35,4 +35,4 @@
 
 - **Model configuration**: version-free policy in each plug-in's `cli.json` (`model_policy`), resolved per call by `.claude/skills/_shared/model_resolver.py`
 - **Claude-to-Codex details**: `.claude/rules/codex-delegation.md`
-- **Root bootstrap**: `AGENTS.md` is the only root instruction file and belongs to the project; there is no `CLAUDE.md` (a `CLAUDE.md`, `CLAUDE.local.md`, or `.claude/CLAUDE.md` file makes Claude Code skip `AGENTS.md`); no symlinks are involved
+- **Root bootstrap**: `AGENTS.md` is the only root instruction file and belongs to the project; there is no `CLAUDE.md` (a `CLAUDE.md` or `CLAUDE.local.md` at the root or above it, or a `CLAUDE.md` inside `.claude/`, makes Claude Code skip `AGENTS.md`); no symlinks are involved
