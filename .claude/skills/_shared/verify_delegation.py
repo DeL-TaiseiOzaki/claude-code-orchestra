@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Collect Guardrail evidence about a delegated run's diff. Never auto-accepts.
 
-root `AGENTS.md` Guardrails require the *caller* to inspect a
-delegated run's diff for unapproved deletions, stub/placeholder completions,
-out-of-scope changes, and cheating patterns (deleted, skipped, or weakened
-tests, swallowed exceptions, hard-coded returns).  That was prose in two rule
+The Guardrails in `.claude/rules/cli-contract.md` require the *caller* to
+inspect a delegated run's diff for unapproved deletions, stub/placeholder
+completions, out-of-scope changes, and cheating patterns (deleted, skipped, or
+weakened tests, swallowed exceptions, hard-coded returns).  That was prose in two rule
 files, so it was skipped at exactly the moments it mattered.  This script makes
 the *evidence collection* deterministic.
 

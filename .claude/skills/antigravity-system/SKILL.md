@@ -94,7 +94,7 @@ Fallbacks, all reported in the payload's `warnings`:
 | Wrapper call | Sent to `agy` | Meaning |
 |--------------|---------------|---------|
 | default (no flag) | no `--mode`, no `--settings` | The CLI's own default mode, the same as running `agy` by hand: it can edit files and run commands |
-| `--read-only` | `--mode plan --settings <json>` | Plan mode **and** session deny rules for `write_file(*)`, `command(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)` (rules in `cli.json` `read_only_deny_rules`). Any edit the wrapper still records fails the call (`ok: false`, exit `3`) |
+| `--read-only` | `--mode plan --settings <json>` | Plan mode **and** session deny rules for `write_file(*)`, `command(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)` (`cli.json`, see Profile Keys below). Any edit the wrapper still records fails the call (`ok: false`, exit `3`) |
 
 Why both layers: plan mode is a **policy, not a sandbox** (the agent declines
 edits by policy, and may write a plan artifact to its per-user data directory
@@ -119,17 +119,18 @@ Caveats:
   reports it in `denied_actions` and `warnings`, and does not fail the call by
   itself. A run that produced no answer at all does fail (below).
 - `--add-dir DIR` (repeatable) declares an extra directory for the run, for
-  media outside the repository. Each value must be an existing directory; it is
-  resolved to an absolute path and sent as `--add-dir=<dir>`, and reported as
-  `add_dirs`. It is **not** a read boundary: `agy` 1.5.14 read `/tmp` without
-  it.
+  media outside the repository. Each value must be an existing directory
+  (otherwise exit `1`, `--add-dir is not a directory: <DIR>`); it is resolved
+  to an absolute path, sent as `--add-dir=<dir>`, and reported as `add_dirs`.
+  It is **not** a read boundary: `agy` 1.5.14 read `/tmp` without it.
 - `--resume` is refused: `agy` accepts `--conversation` but does not restore
   history in print mode, so a multi-turn consultation re-sends its own context.
 - `--cli-arg` refuses `--mode`, `--settings`, `--output-format`, `--model`
   (use the wrapper's `--model`, `--family` or `--top`), `--add-dir`,
   `--print-timeout`, `--log-file`, `--sandbox`, `--dangerously-*`, other
-  permission flags, remote-session flags, and a lone `--`. Use the wrapper's
-  own flags.
+  permission flags, session flags (`--conversation`, `--resume`,
+  `--continue`), remote flags, and a lone `--`. Use the wrapper's own flags;
+  the rules live in `.claude/skills/_shared/cli_args.py`.
 - A composed prompt over 128 KiB is refused with exit `1`; pass file paths
   instead of inlining large drafts.
 - Each run leaves conversation and log artifacts under
@@ -172,8 +173,11 @@ python3 .claude/skills/_shared/cli_consult.py --cli antigravity --read-only \
 
 The wrapper sends `agy -p <prompt> --output-format json --print-timeout <n>s
 [--mode plan --settings <json>] [--add-dir=<dir>] --model <id>`: the prompt is
-the value of `-p`, and the CLI's own print timeout is 15 s below the wrapper's
-`--timeout` (default 900 s).
+the value of `-p`, the CLI's own print timeout is 15 s below the wrapper's
+`--timeout` (default 900 s, never below 1 s), and `<json>` is one compact argv
+element, `{"permissions":{"deny":[...]}}`. If exec itself fails (for example
+the resolved `agy` is not executable), the call fails with exit `3` and
+`cannot start antigravity: <OS error>`.
 
 Observed behaviour (agy 1.5.21, scratch git repository, one account):
 
@@ -186,6 +190,17 @@ Observed behaviour (agy 1.5.21, scratch git repository, one account):
 | (`--mode accept-edits`, not exposed) | made | refused | Earlier direct observation; the wrapper has no flag for it |
 | (`--mode auto`, refused) | made | ran | stderr: `--mode auto is not available for this account; continuing in the default mode` |
 
+### Profile Keys
+
+`cli.json` `headless` declares this argv. Three keys are optional and are
+validated by `python3 .claude/skills/_shared/model_resolver.py --check-profiles`
+(an invalid profile makes the wrapper exit `2`):
+
+| Key | Rule |
+|-----|------|
+| `settings_flag` + `read_only_deny_rules` | Both or neither. The rules are a list of 1–16 strings, each matching `[a-z_]{1,32}\(\*\)` (one tool, every argument), and need a non-null `read_only_args`. They are sent only on `--read-only`, after `read_only_args` |
+| `add_dir_flag` | The flag each `--add-dir` value is attached to (`<flag>=<abs dir>`). Without it, `--add-dir` fails with exit `1`, `--add-dir is not supported for --cli <cli>` |
+
 ## Reading the Result
 
 The CLI prints one JSON envelope; the wrapper parses it.
@@ -193,32 +208,39 @@ The CLI prints one JSON envelope; the wrapper parses it.
 | Envelope field | Payload field / handling |
 |----------------|--------------------------|
 | `response` | saved to `response_file`; `response_head`, `response_chars`. An empty response fails the call (exit `3`, `antigravity returned an empty response`) |
-| `status` | `status`; anything other than `SUCCESS` fails the call (exit `3`) |
+| `status` | `status`; anything other than `SUCCESS` fails the call (exit `3`, `antigravity reported status <S>`, where `<S>` is `missing` when the envelope has none) |
 | `conversation_id` | `session_id` |
 | `denied_actions` (`[{action, display_name}]`, only when something was refused) | `denied_actions` (always a list), plus the warning `antigravity refused <n> action(s): ...` |
-| soft-deny markers in stderr (`auto-denied`, `no output produced`) or the response marker `Matches user-configured deny rule` | `warnings` |
+| soft-deny markers in stderr (`auto-denied`, `no output produced`) | the warning `antigravity stderr reports a soft denial: <first such line, up to 240 chars>` |
+| the response marker `Matches user-configured deny rule` | the warning `a deny rule blocked at least one action (quoted in the response); check that the answer is complete` |
 | `duration_seconds`, `num_turns`, `usage` | not copied; the wrapper reports its own `duration_sec` |
 
-Stdout that is not a JSON envelope fails the call and is saved verbatim. The
-payload also carries `model`, `family`, `effort`, `model_source`,
+Stdout that is not a JSON object fails the call (exit `3`, `antigravity did
+not return a JSON envelope`). On **any** envelope failure (not JSON, a
+non-`SUCCESS` status, or an empty response) `response_file` holds the raw
+stdout verbatim instead of the parsed answer, so the evidence is never lost.
+The payload also carries `model`, `family`, `effort`, `model_source`,
 `catalog_source`, `access_mode`, `add_dirs`, `executor_contract_sha`, `edits`,
 `warnings`, and `error`. Read `warnings` and `denied_actions` before trusting
 `ok: true`: a refusal is reported, not failed, and a refused read can leave the
 answer incomplete even though a response came back.
 
 Exit codes: `0` ok; `1` bad arguments (unknown `--cli`, conflicting or refused
-flags); `2` `agy` not on PATH or the plug-in profile invalid; `3` the run
-failed, timed out, reported a non-`SUCCESS` status, returned an empty or
-unparseable response, violated `--read-only`, or an explicit `--family` was
-unresolved.
+flags, a missing `--add-dir` directory, a composed prompt over 128 KiB); `2`
+`agy` not on PATH or the plug-in profile invalid; `3` `agy` could not be
+started, failed, timed out, reported a non-`SUCCESS` status, returned an empty
+or unparseable response, violated `--read-only`, an explicit `--family` was
+unresolved, the executor contract was unreadable, or a log file could not be
+written.
 
 ## Verify Before Trusting
 
 Apply the completion-verification guardrails in
-`.claude/rules/cli-contract.md` ("Guardrails (Completion Verification)"): run every acceptance check yourself,
-inspect the files named in `edits` and `git diff`, and reject deleted, skipped
-or weakened tests, swallowed exceptions, or hardcoded results. Re-delegate at
-most once, then stop and ask the user.
+`.claude/rules/cli-contract.md` ("Guardrails (Completion Verification)"): run
+every acceptance check yourself, inspect the files named in `edits` and
+`git diff`, and reject deleted, skipped or weakened tests, swallowed
+exceptions, or hardcoded results. Re-delegate at most once, then stop and ask
+the user.
 
 ## Removing the plug-in
 
@@ -226,8 +248,8 @@ Delete `.claude/skills/antigravity-system/`. The profile goes with it, so
 `cli_consult.py --cli antigravity` exits `1` with
 `unknown --cli 'antigravity'; installed: claude, ...`. The
 `antigravity-delegate` agent then fails with that exit `1` and reports it. No
-other skill is rewritten. Known limit: `scripts/update.sh` restores the directory, because
-`.claude/skills` is replaced wholesale by the template.
+other skill is rewritten. Known limit: `scripts/update.sh` restores the
+directory, because `.claude/skills` is replaced wholesale by the template.
 
 ## Known Limits & Unverified Items
 

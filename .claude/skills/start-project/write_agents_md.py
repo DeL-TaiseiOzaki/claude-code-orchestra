@@ -98,8 +98,8 @@ LEGACY_MARKER = "@orchestra:"
 ROLE_MARKERS = ("executor_contract.md", "ORCHESTRA_ROLE")
 REFERENCE_MARKERS = (".claude/rules/orchestration.md", ".claude/rules/cli-contract.md")
 # Any of these in the project root or a parent stops Claude Code (>= 2.1.277)
-# from loading AGENTS.md. A regular file that only imports AGENTS.md is the
-# documented manual fallback (a shim), not a shadow.
+# from loading AGENTS.md. A top-level one that only imports AGENTS.md is the
+# documented manual fallback (a shim), as in scripts/*.sh is_agents_shim.
 SHADOW_NAMES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md")
 SHIM_IMPORTS = ("@AGENTS.md", "@./AGENTS.md")
 HTML_COMMENT_LINE_RE = re.compile(r"^<!--.*-->$")
@@ -207,14 +207,14 @@ def validation_errors(text: str, *, converted: bool) -> list[str]:
     return errors
 
 
-def is_shim(path: Path) -> bool:
-    """True when *path* is a regular file that only imports AGENTS.md.
+def is_shim(path: Path, name: str) -> bool:
+    """True when *path* (``SHADOW_NAMES`` entry *name*) only imports AGENTS.md.
 
-    Blank lines and one-line HTML comments are ignored; the single remaining
-    line must be ``@AGENTS.md`` or ``@./AGENTS.md``. A symlink is never a shim:
-    the install and update scripts classify a link by its type.
+    Blank lines and one-line HTML comments are ignored; the one remaining line
+    is ``@AGENTS.md`` or ``@./AGENTS.md``. Never a symlink (classified by type)
+    nor ``.claude/CLAUDE.md``, whose import would name ``.claude/AGENTS.md``.
     """
-    if path.is_symlink() or not path.is_file():
+    if "/" in name or path.is_symlink() or not path.is_file():
         return False
     try:
         text = path.read_text(encoding="utf-8")
@@ -240,14 +240,14 @@ def find_instruction_shadows(root: Path) -> dict[str, list[str]]:
     for name in SHADOW_NAMES:
         path = root / name
         if path.is_file() or path.is_symlink():
-            report["shim" if is_shim(path) else "owned"].append(name)
+            report["shim" if is_shim(path, name) else "owned"].append(name)
     user_memory = (Path.home() / ".claude" / "CLAUDE.md").resolve()
     for parent in root.resolve().parents:
         for name in SHADOW_NAMES:
             path = parent / name
-            if not path.is_file() or is_shim(path) or path.resolve() == user_memory:
-                continue
-            report["ancestor"].append(str(path))
+            shadowing = path.is_file() and not is_shim(path, name)
+            if shadowing and path.resolve() != user_memory:
+                report["ancestor"].append(str(path))
     return report
 
 

@@ -3,7 +3,7 @@
 Root `AGENTS.md` is the single always-loaded bootstrap and belongs to the
 project: `/start-project` converts the shipped skeleton once, and the project
 owns it afterwards (`scripts/update.sh` replaces it only while it is
-byte-identical to a known shipped skeleton). The main agent's contract is
+byte-identical to a version the template shipped). The main agent's contract is
 `.claude/rules/orchestration.md`. There is no `CLAUDE.md`: Claude Code skips
 `AGENTS.md` while any `CLAUDE.md`, `CLAUDE.local.md`, or `.claude/CLAUDE.md`
 exists in the working directory or a parent, so install and update back such

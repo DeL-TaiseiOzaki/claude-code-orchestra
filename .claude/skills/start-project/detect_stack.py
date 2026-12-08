@@ -24,8 +24,10 @@ The bootstrap half reports ``agents_md_state`` (``skeleton`` before
 or ``.claude/CLAUDE.md`` in the project (``owned``) or a parent directory
 (``ancestor``) makes Claude Code skip ``AGENTS.md``. An owned one fails the
 ``no_claude_md_shadow`` marker; an ancestor one is a ``bootstrap_warnings``
-entry, since the project cannot remove it. A regular file that only imports
-``@AGENTS.md`` is listed as ``shim`` and is not a failure.
+entry, since the project cannot remove it. A regular ``CLAUDE.md`` or
+``CLAUDE.local.md`` that only imports ``@AGENTS.md`` is listed as ``shim`` and
+is not a failure; ``.claude/CLAUDE.md`` never is, because its import resolves to
+``.claude/AGENTS.md``.
 
 Usage:
     python3 detect_stack.py
@@ -348,7 +350,7 @@ def detect_agent_bootstrap(root: Path) -> tuple[dict, list[str]]:
 
     ``no_claude_md_shadow`` is false while the project owns a ``CLAUDE.md``,
     ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` that is not an ``@AGENTS.md``
-    shim: Claude Code reads the root ``AGENTS.md`` only when none of them
+    shim (``.claude/CLAUDE.md`` never is one): Claude Code reads the root ``AGENTS.md`` only when none of them
     exists, so any of those files silently disables the whole bootstrap.
 
     ``cli_subagent_contract`` is true when ``.claude/rules/cli-contract.md`` is

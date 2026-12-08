@@ -441,7 +441,7 @@ def test_owned_instruction_file_shadowing_agents_md_fails(
     assert "no_claude_md_shadow" in payload["error"]
 
 
-@pytest.mark.parametrize("name", ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"])
+@pytest.mark.parametrize("name", ["CLAUDE.md", "CLAUDE.local.md"])
 @pytest.mark.parametrize(
     "content",
     [
@@ -459,6 +459,98 @@ def test_a_file_that_only_imports_agents_md_is_a_shim_not_a_failure(
     assert payload["agent_bootstrap"]["no_claude_md_shadow"] is True
     assert payload["instruction_shadowing"]["shim"] == [name]
     assert payload["instruction_shadowing"]["owned"] == []
+
+
+@pytest.mark.parametrize("content", ["@AGENTS.md\n", "@./AGENTS.md\n"])
+def test_a_nested_claude_md_that_imports_agents_md_is_owned_not_a_shim(
+    project: Path, content: str
+) -> None:
+    """An import resolves relative to the importing file, so .claude/CLAUDE.md
+    would import .claude/AGENTS.md and still shadow the root file. The shell
+    scripts' is_agents_shim refuses it for the same reason."""
+    (project / ".claude" / "CLAUDE.md").write_text(content, encoding="utf-8")
+    code, payload, _ = run(project)
+    assert code == 2
+    assert payload["agent_bootstrap"]["no_claude_md_shadow"] is False
+    assert payload["instruction_shadowing"]["owned"] == [".claude/CLAUDE.md"]
+    assert payload["instruction_shadowing"]["shim"] == []
+
+
+def test_a_nested_import_in_a_parent_directory_is_an_ancestor_warning(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    make_project(nested)
+
+    code, payload, _ = run(nested)
+
+    assert code == 0, payload
+    ancestor = str((tmp_path / ".claude" / "CLAUDE.md").resolve())
+    assert ancestor in payload["instruction_shadowing"]["ancestor"]
+
+
+# (name, content) pairs the shell scripts and the detector must classify alike.
+SHIM_PARITY_CASES = [
+    ("CLAUDE.md", "@AGENTS.md\n"),
+    ("CLAUDE.md", "@./AGENTS.md"),
+    ("CLAUDE.md", "\n<!-- Manual fallback. -->\n\n  @AGENTS.md  \n"),
+    ("CLAUDE.md", "@AGENTS.md\r\n"),
+    ("CLAUDE.local.md", "@AGENTS.md\n"),
+    (".claude/CLAUDE.md", "@AGENTS.md\n"),
+    (".claude/CLAUDE.md", "@./AGENTS.md\n"),
+    ("CLAUDE.md", "@AGENTS.md\n- one more rule\n"),
+    ("CLAUDE.md", "@AGENTS.md\n@AGENTS.md\n"),
+    ("CLAUDE.md", "<!--\nmulti-line comment\n-->\n@AGENTS.md\n"),
+    ("CLAUDE.md", "@AGENTS.md <!-- inline comment -->\n"),
+    ("CLAUDE.local.md", "@../AGENTS.md\n"),
+    ("CLAUDE.md", "<!-- only a comment -->\n"),
+    ("CLAUDE.md", ""),
+]
+
+
+def _shell_function(script: Path, name: str) -> str:
+    """The source of the top-level bash function *name* in *script*."""
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = lines.index("}", start)
+    return "\n".join(lines[start : end + 1])
+
+
+@pytest.mark.parametrize("shell_script", ["check.sh", "install.sh", "update.sh"])
+def test_shim_rule_matches_the_shell_scripts(tmp_path: Path, shell_script: str) -> None:
+    """detect_stack.py (through write_agents_md.is_shim) and the shell scripts'
+    is_agents_shim must agree, or a file check.sh accepts fails /start-project
+    (or the reverse) and update.sh retires a file the detector called a shim."""
+    function = _shell_function(REPO_ROOT / "scripts" / shell_script, "is_agents_shim")
+    for index, (name, content) in enumerate(SHIM_PARITY_CASES):
+        root = tmp_path / f"case-{index}"
+        root.mkdir()
+        make_project(root)
+        (root / name).write_text(content, encoding="utf-8", newline="")
+
+        _, payload, _ = run(root)
+        shell = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'{function}\nis_agents_shim "$1" "$2"',
+                "_",
+                str(root / name),
+                name,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        python_shim = name in payload["instruction_shadowing"]["shim"]
+        assert python_shim is (shell.returncode == 0), (
+            f"{shell_script} and detect_stack.py disagree on {name} = {content!r}: "
+            f"python shim={python_shim}, shell exit={shell.returncode}"
+        )
 
 
 def test_an_import_with_any_other_content_is_not_a_shim(project: Path) -> None:

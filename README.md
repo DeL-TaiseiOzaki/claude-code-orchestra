@@ -7,7 +7,8 @@ Multi-Agent AI Development Environment
 ```
 Claude Code (Orchestrator) ─┬─ Sonnet Subagents (Routine Implementation)
                              ├─ Opus Subagents (Research, Analysis, Difficult Implementation)
-                             └─ Codex CLI (Planning & Complex Code)
+                             ├─ Codex CLI (Planning & Complex Code)
+                             └─ Antigravity CLI (Reports, Video Reading, Japanese Polishing; optional)
 ```
 
 ## Quick Start
@@ -17,7 +18,11 @@ Confirm that Claude Code and Codex CLI are installed and authenticated first
 
 ```bash
 claude --version && codex --version
+agy --version   # optional: only the three Antigravity-routed uses need it
 ```
+
+The wrappers, hooks, and scripts run under `python3` and need **Python >= 3.10**
+(see [Python](#python)).
 
 ### New Project
 
@@ -27,8 +32,11 @@ Create a repository with GitHub's **Use this template** button, clone it, then r
 claude
 ```
 
-Run `/init` inside Claude Code to detect the project stack and populate the project
-identity and design document.
+Run `/start-project` inside Claude Code. It detects the project stack, converts
+root `AGENTS.md` into the project's own instructions, and populates the design
+document (see [`/start-project`](#start-project--project-setup)). Do **not** run
+Claude Code's built-in `/init`: it creates `CLAUDE.md`, which stops Claude Code
+from loading `AGENTS.md`.
 
 ### Existing Project
 
@@ -40,11 +48,18 @@ git clone --depth 1 https://github.com/DeL-TaiseiOzaki/claude-code-orchestra.git
 bash "$template_dir/scripts/install.sh" . && rm -rf "$template_dir"
 ```
 
-The installer preserves project-owned files, including `README.md`, `VERSION`, and
-existing `AGENTS.md` / `CLAUDE.md` content. It installs the merged content in
-`.claude/STATE.md` and installs the root `AGENTS.md` contract. An existing
-`CLAUDE.md` is moved aside to `CLAUDE.md.pre-agents-md.bak`, because Claude Code
-reads `AGENTS.md` only when no `CLAUDE.md` shadows it. Template-owned path
+The installer preserves project-owned files such as `README.md` and `VERSION`,
+and installs the root `AGENTS.md` skeleton. Existing `CLAUDE.md`,
+`CLAUDE.local.md`, and `.claude/CLAUDE.md` files are copied to
+`.orchestra-backup-instructions-<timestamp>-<pid>/` and removed, because any of
+them stops Claude Code from loading `AGENTS.md`. An existing `AGENTS.md` is
+replaced while it is a version the template shipped, kept once `/start-project`
+has converted it, and otherwise backed up the same way before the skeleton
+replaces it. Each backup is printed and recorded under
+`## Pending Instruction Merge` in `.claude/STATE.md` with a label such as
+`template copy, no merge needed`, `legacy symlink to AGENTS.md, no merge
+needed`, or `project instructions, review for merge into AGENTS.md`;
+`/start-project` offers to merge the reviewed content into `AGENTS.md`. Template-owned path
 conflicts stop the install before changes are made. After reviewing the reported
 paths, `--force` can be used to back them up under `.orchestra-backup-*/` and
 replace them.
@@ -53,11 +68,27 @@ An existing `.claude/settings.json` is never overwritten. When a manual merge is
 needed, the installer writes `.claude/settings.orchestra.json`; merge the required
 settings and delete the candidate before starting Claude Code.
 
-Then start Claude Code and run `/init` inside it:
+Then start Claude Code and run `/start-project` inside it:
 
 ```bash
 claude
 ```
+
+### AGENTS.md Loading
+
+Root `AGENTS.md` is the only always-loaded instruction file, and it belongs to
+the project; the template ships no `CLAUDE.md`. Claude Code reads `AGENTS.md`
+only when no `CLAUDE.md`, `CLAUDE.local.md`, or `.claude/CLAUDE.md` exists in the
+working directory or any of its parents. `install.sh` and `update.sh` back up and
+remove such files inside the project, and warn about ones in parent
+directories; `scripts/check.sh` and `/start-project` fail while the project has
+one.
+
+Manual fallback, only where `AGENTS.md` loading is unavailable (an older Claude
+Code, or a setup where the loader is disabled): create a root `CLAUDE.md` whose
+only line is `@AGENTS.md`. It imports `AGENTS.md` instead of shadowing it, so the
+installer, the updater, and `check.sh` leave it in place. The same file under
+`.claude/` does not work: its import would resolve to `.claude/AGENTS.md`.
 
 ### Claude Code–only Edition
 
@@ -71,7 +102,9 @@ template_dir="$(mktemp -d)" && git clone --depth 1 --branch claude-only https://
 ```
 
 For a new project, run the same command in a freshly initialized repository
-(`git init`), then start `claude` and run `/init`.
+(`git init`), then start `claude` and run `/init`. That branch keeps its own
+`/init` skill and does not include the project-owned `AGENTS.md` described
+here.
 
 ## Prerequisites
 
@@ -91,10 +124,23 @@ codex login
 
 ### Antigravity CLI (Optional)
 
-Antigravity is a second peer executor, reached through
-`.claude/skills/_shared/cli_consult.py --cli antigravity`. Install the CLI so
-that `agy` is on `PATH`. Without it the
-template works as before; only the Antigravity route is unavailable.
+Antigravity is a second peer executor with exactly three routed uses: drafting a
+human-facing report from a source set you supply, careful reading of video
+files, and Japanese prose polishing. The main agent reaches it through the
+`antigravity-delegate` agent, which always calls
+`.claude/skills/_shared/cli_consult.py --cli antigravity --read-only`. Install
+the CLI so that `agy` is on `PATH`, and run `agy` once interactively to sign in.
+Without it the template works as before; only those three uses are unavailable.
+
+### Python
+
+The shared wrappers (`.claude/skills/_shared/`), hooks, and scripts run under
+`python3` and need **Python >= 3.10**. If the system `python3` is older, put a
+newer interpreter first on `PATH` (for example one from `uv python install`).
+Python 3.10 has no built-in TOML parser: install `tomli` there, or use a newer
+Python, so stack detection, the repository catch-up scan, and the library
+inventory can read `pyproject.toml`. Without either, those features report a
+warning and continue without the TOML data.
 
 ### System Tools
 
@@ -130,6 +176,9 @@ claude update
 # Codex CLI
 npm install -g @openai/codex@latest
 ```
+
+Keep `agy` current as well when you use Antigravity: the wrapper cannot check
+its latest version for you.
 
 Confirm versions afterward:
 
@@ -204,7 +253,10 @@ subagents default to Sonnet through `.claude/settings.json`
 
 Peer CLI agents are reached through `.claude/skills/_shared/cli_consult.py`,
 which supports Claude Code (`--cli claude`) and Antigravity (`--cli
-antigravity`, headless `agy -p`). Gemini CLI support was removed.
+antigravity`, headless `agy -p <prompt> --output-format json`). Gemini CLI
+support was removed. The main agent routes only the three Antigravity uses to
+it, through `antigravity-delegate` and always read-only; see
+`.claude/rules/delegation.md`.
 
 ### CLI Plug-ins
 
@@ -235,15 +287,21 @@ files in those native folders.
   you added yourself (a directory under `.claude/skills/` that the template does
   not ship and that contains a `cli.json`) is carried over unchanged and listed
   in the update summary; other project-added skill directories are not
-  preserved. Antigravity `--read-only` maps to `--mode plan`, which is enforced by
-  policy rather than a sandbox, so the wrapper fails a read-only call that
-  recorded any edit.
+  preserved. Antigravity `--read-only` sends `--mode plan`, which is enforced by
+  policy rather than a sandbox, plus session deny rules for writes, shell
+  commands, MCP, and URL fetches (`--settings`); the wrapper also fails a
+  read-only call that recorded any edit. The combination has not been run
+  against a live `agy` yet; if `agy` rejects it, the call fails rather than
+  running unrestricted. Web search cannot be denied, so never put secrets in a
+  routed prompt.
 
 ## Architecture
 
-The normative orchestration policy, the complete agent/skill overview, and the
-CLI-agent contract every runtime auto-loads all live in root `AGENTS.md`;
-`.claude/rules/tiers.md` carries the stable tier details.
+The normative orchestration policy and the complete agent/skill overview live in
+`.claude/rules/orchestration.md` (main agent only). Root `AGENTS.md` is the
+project's own thin bootstrap that every runtime auto-loads,
+`.claude/rules/cli-contract.md` holds the cross-CLI and completion-guardrail
+rules, and `.claude/rules/tiers.md` carries the stable tier details.
 Claude Code is the initial main agent. If the user asks to promote Codex,
 Antigravity, or another runtime, follow `.claude/docs/change_main.md`. The diagram
 below is a non-normative overview of the default setup.
@@ -260,6 +318,7 @@ below is a non-normative overview of the default setup.
 │  │  │ general-purpose-sonnet: routine impl.        │    │   │
 │  │  │ general-purpose-opus: research / hard impl.  │    │   │
 │  │  │ codex-debugger: error analysis               │    │   │
+│  │  │ antigravity-delegate: reports / video / JA   │    │   │
 │  │  └──────────────────────────────────────────────┘    │   │
 │  │                       │                              │   │
 │  │  ┌────────────────────┴─────────────────────────┐    │   │
@@ -279,7 +338,7 @@ below is a non-normative overview of the default setup.
 
 ### Context Management (Important)
 
-Use the routing policy and execution patterns in `AGENTS.md`.
+Use the routing policy and execution patterns in `.claude/rules/orchestration.md`.
 Product-specific delegation mechanics remain in `.claude/rules/` and the
 corresponding canonical agent or skill definitions.
 
@@ -300,7 +359,7 @@ reached through a symlink.
 
 ```
 .
-├── AGENTS.md                    # Single root contract, auto-loaded by every runtime: main-agent mission, routing, catalogs, gates, and the CLI-executor rules
+├── AGENTS.md                    # Project-owned bootstrap every runtime auto-loads; converted once by /start-project
 ├── README.md
 ├── PROGRESS.md                  # Generated by the first /checkpointing run; latest 5 summaries
 ├── LICENSE
@@ -318,7 +377,7 @@ reached through a symlink.
 │   │   ├── codex-system/        # Codex plug-in: SKILL.md + cli.json profile
 │   │   └── antigravity-system/  # Antigravity plug-in: SKILL.md + cli.json profile
 │   ├── hooks/                   # Hook implementations
-│   ├── rules/                   # Policy: delegation, tiers, CLI, coding, testing, security, state
+│   ├── rules/                   # Policy: orchestration (main agent), CLI contract, delegation, tiers, coding, testing, security, state
 │   ├── docs/                    # INDEX.md registry, change_main.md runbook, design, research, reviews
 │   ├── logs/                    # Runtime logs (git-ignored)
 │   └── checkpoints/             # Session checkpoints (git-ignored)
@@ -331,12 +390,16 @@ reached through a symlink.
     └── update.sh               # Template update script
 ```
 
-Every CLI runtime auto-loads root `AGENTS.md`, which is self-contained: response
-structure, handoff rules, how to call another CLI as a subagent, and the
-completion-verification guardrails are all in the file that gets loaded. What is
-specific to one CLI lives in its plug-in (`.claude/skills/<cli>-system/`). No
+Every CLI runtime auto-loads root `AGENTS.md`: the project's identity, commands,
+and conventions, plus a short `## Agent Roles` block and pointers into
+`.claude/`. The main agent follows `.claude/rules/orchestration.md` (Claude Code
+loads `.claude/rules/` natively; another main agent reads it explicitly). A
+delegated run does not depend on a pointer: both consult wrappers place
+`.claude/skills/_shared/executor_contract.md` (role, response structure, handoff
+rules) before every prompt and set `ORCHESTRA_ROLE=executor`, so a Codex,
+Antigravity, or headless Claude Code executor never acts as the main agent. What
+is specific to one CLI lives in its plug-in (`.claude/skills/<cli>-system/`). No
 `CLAUDE.md` exists: Claude Code loads `AGENTS.md` only when none is found.
-Nothing a delegated run depends on sits behind a pointer.
 
 ### Stabilizing Codex Integration
 
@@ -515,11 +578,26 @@ preserving the main-agent selection, repository identity, and progress link.
 /checkpointing --compact-only    # Run only the Compact Phase (old /context-refresh)
 ```
 
-#### `/init` — Project Initialization
+#### `/start-project` — Project Setup
 
-Analyzes the project structure, auto-detects tech stack, commands, and
-configuration. Populates `.claude/docs/DESIGN.md` and updates only the thin
-`## Repository Identity` section in `.claude/STATE.md`.
+Run once after installing Orchestra (user-triggered only; agents never invoke it
+on their own). It collects stack evidence, then **rewrites root `AGENTS.md` for
+the project**: the shipped skeleton becomes the project's own instructions
+(identity, layout, declared commands, conventions) through a typed writer with a
+dry-run preview, while the `## Agent Roles` and `## Orchestra References`
+sections are carried forward. It offers to merge any instruction file the
+installer or updater backed up (`## Pending Instruction Merge`), populates
+`.claude/docs/DESIGN.md`, and points `## Repository Identity` in
+`.claude/STATE.md` at `AGENTS.md`. An `AGENTS.md` without those two sections (a
+customized older contract the updater kept) is adopted only on request:
+`write_agents_md.py --adopt-unrecognized` backs it up, records it for the merge,
+and converts from the reference skeleton. After the conversion the project owns
+`AGENTS.md`: template updates never rewrite it, and template policy keeps
+arriving through `.claude/rules/` and the consult wrappers.
+
+It is named `/start-project`, not `/init`, so it never collides with Claude
+Code's built-in `/init`, which creates `CLAUDE.md` and thereby disables
+`AGENTS.md` loading.
 
 #### `/catchup` — Onboarding Guide
 
@@ -560,14 +638,30 @@ rm -rf "$template_dir"
 ```
 
 **How it works:**
-- `AGENTS.md` (the root contract) is replaced with the template version. A
-  pre-2.0 `CLAUDE.md` symlink is removed, and a real `CLAUDE.md` is moved to
-  `CLAUDE.md.pre-agents-md.bak` so it cannot shadow `AGENTS.md`.
+- Root `AGENTS.md` is project-owned. It is replaced by the skeleton, without a
+  backup, only while it is byte-identical to a version the template shipped
+  (an older full contract or skeleton). A file converted by `/start-project` is
+  never rewritten. A missing file gets the skeleton; a symlink or a legacy zoned
+  file is backed up and replaced.
+- Any other `AGENTS.md`, such as an older shipped contract you edited, is kept
+  with a warning, listed under `Kept legacy paths (review manually):`, and
+  recorded once under `## Pending Instruction Merge`. `scripts/check.sh` then
+  fails "Bootstrap references" until you adopt the skeleton with
+  `/start-project` (`write_agents_md.py --adopt-unrecognized`), which backs the
+  file up and records it for the merge.
+- `CLAUDE.md`, `CLAUDE.local.md`, and `.claude/CLAUDE.md` (pre-2.0 symlinks
+  included) are copied to `.orchestra-backup-instructions-<timestamp>-<pid>/`,
+  removed, and recorded under `## Pending Instruction Merge` in
+  `.claude/STATE.md` with the same labels as the installer; a root file whose
+  only line is `@AGENTS.md` is kept. A `CLAUDE.md.pre-agents-md.bak` left by an
+  earlier release stays where it is and is recorded once for review.
 - `.claude/STATE.md`, project design/research, logs, and checkpoints are
   preserved. Legacy 2/3-zone `AGENTS.md` or `CLAUDE.md` state is migrated into
-  `.claude/STATE.md` before the bootstrap is replaced.
-- Template-owned content lives under `.claude/` plus root `AGENTS.md`; only the
-  template-owned runtime subdirectories are atomically synced.
+  `.claude/STATE.md` before those files are backed up and replaced or removed.
+- Template-owned content lives under `.claude/`; only the template-owned
+  runtime subdirectories are atomically synced.
+- `ORCHESTRA_TEMPLATE_REPO=/path/to/template ./scripts/update.sh` updates from
+  another clone or fork instead of the default repository.
 - Real legacy `.agents/{docs,logs,checkpoints}` data and `.agents/STATE.md` are
   moved to `.claude/`; collisions are backed up before missing files are merged.
 - Files that earlier template versions shipped under `.agent/`, `.agents/`,
@@ -593,6 +687,23 @@ rm -rf "$template_dir"
   time** — the first run still uses the old script's sync list. Newer scripts
   print a reminder when this applies (updating from v0.2.0 does not, so run
   twice when upgrading to v0.3.0)
+
+**Upgrading to the project-owned `AGENTS.md`:** commit your work first, then
+replace `scripts/update.sh` with the template's current version before the
+first run, for example:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DeL-TaiseiOzaki/claude-code-orchestra/main/scripts/update.sh -o scripts/update.sh
+./scripts/update.sh
+```
+
+An older updater overwrites `AGENTS.md` with the template's copy before it
+replaces itself, so an edited contract disappears from the working tree. It is
+still recoverable: when the new updater then finds template content in the
+working tree but a committed `AGENTS.md` that no template version matches, it
+saves the committed text to
+`.orchestra-backup-instructions-*/AGENTS.md.HEAD` and records it under
+`## Pending Instruction Merge`.
 
 **Upgrading from v1.0.0 or earlier:** the first `./scripts/update.sh` run still
 executes your old updater, which deletes `.gemini/` (and, in v1.0.0, also
@@ -638,7 +749,7 @@ Automation hooks execute agent coordination and quality checks at the appropriat
 
 | Hook | Trigger | Action |
 |--------|----------|------|
-| `agent-router.py` | User input | Suggests routing to Codex / Opus subagent |
+| `agent-router.py` | User input | Suggests routing to Codex / Opus subagent / `antigravity-delegate` |
 | `lint-on-save.py` | File save | Auto-runs lint |
 | `check-codex-before-write.py` | Before file write | Suggests consulting Codex |
 | `check-codex-after-plan.py` | After Task execution | Suggests Codex review after planning/design tasks |
@@ -655,6 +766,7 @@ Automation hooks execute agent coordination and quality checks at the appropriat
 - **Technical documentation**: English
 - **README, etc.**: Japanese permitted
 
-Normative definitions: `AGENTS.md` `## Language Protocol` for which language
-goes where, `.claude/rules/language.md` `## Response Style` for how the
-user-facing reply reads and how long it runs.
+Normative definitions: root `AGENTS.md` `## Conventions` for which language
+goes where (the project may change it when `/start-project` converts the file),
+`.claude/rules/language.md` `## Response Style` for how the user-facing reply
+reads and how long it runs.

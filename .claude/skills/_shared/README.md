@@ -31,8 +31,8 @@ swallowed. Both failure modes are worse than the split.
 | `work-log-format.md` | Canonical work-log template for Agent Teams teammates (format doc, not a script). |
 | `workspace.py` | Resolve, create, and verify a skill's slug, team name, and artifact paths. Single source of truth for cross-phase naming. |
 | `codex_consult.py` | Invoke the Codex CLI safely: prompt from `--prompt-file`, stdin, or the label's default path; stdin closed; prompt, stdout, and stderr captured to `.claude/logs/codex/` under a collision-free stem; `--sandbox` defaults to the Codex plug-in profile's `danger-full-access` and is always sent explicitly; model and effort resolved per call from `codex-system/cli.json` (`--model`, `--family`, `--top`, `--effort`); every prompt carries the executor contract; full diagnostics as JSON. |
-| `cli_consult.py` | Invoke a peer CLI agent as a subagent under the same contract, unrestricted unless `--read-only` (Claude: `--permission-mode plan`; Antigravity: `--mode plan` plus session deny rules for `write_file`, `command`, `mcp`, `read_url`, and `execute_url` via `--settings`; a recorded edit fails a read-only plug-in run). Claude Code is built in; every other `--cli` is a plug-in profile (`.claude/skills/<cli>-system/cli.json`, e.g. Antigravity) with the same model flags (`--model`, `--family`, `--top`, `--effort`). `--add-dir DIR` (repeatable) adds an existing directory as an absolute path, reported as `add_dirs`. Antigravity runs report `session_id`, `status`, `denied_actions` (always a list), and `warnings`; a non-`SUCCESS`, empty, or unparseable envelope fails the call with the raw stdout saved. A composed prompt over the 128 KiB single-argv limit is refused with exit `1`. Cross-CLI rules: `.claude/rules/cli-contract.md`. |
-| `cli_args.py` | The `--cli-arg` passthrough rules `cli_consult.py` applies: access flags (`--settings` and `--mode` included), `--model`, wrapper-owned flags (prompt, output format, `--add-dir`, session, remote, and every flag the callee's spec emits, such as `--print-timeout`), `--log-file`, and a lone `--` are refused by exact name, so `--fallback-model` and `--effort` pass. Also checks a passthrough list offline. |
+| `cli_consult.py` | Invoke a peer CLI agent as a subagent under the same contract, unrestricted unless `--read-only` (Claude: `--permission-mode plan`; Antigravity: `--mode plan` plus session deny rules for `write_file`, `command`, `mcp`, `read_url`, and `execute_url` via `--settings`; a recorded edit fails a read-only plug-in run). Claude Code is built in; every other `--cli` is a plug-in profile (`.claude/skills/<cli>-system/cli.json`, e.g. Antigravity) with the same model flags (`--model`, `--family`, `--top`, `--effort`). `--add-dir DIR` (repeatable) adds an existing directory as an absolute path, reported as `add_dirs`. `--add-dir` on a plug-in without an `add_dir_flag` is refused (exit `1`), and a callee that exec cannot start fails with `cannot start <cli>: …` (exit `3`). Antigravity runs report `session_id`, `status`, `denied_actions` (always a list), and `warnings`; a non-`SUCCESS`, empty, or unparseable envelope fails the call (exit `3`) with the raw stdout saved as the response. A composed prompt over the 128 KiB single-argv limit is refused with exit `1`. Cross-CLI rules: `.claude/rules/cli-contract.md`. |
+| `cli_args.py` | The `--cli-arg` passthrough rules `cli_consult.py` applies. Refused: access flags (any name containing `permission-mode`, `approval-mode`, `allowed-tools`/`allowedtools`, `disallowed-tools`/`disallowedtools`, `yolo`, `sandbox` or `dangerously`, plus exactly `--mode` and `--settings`), `--model`, wrapper-owned flags (prompt, output format, `--add-dir`, session, remote, and every flag the callee's spec emits, such as `--print-timeout`), `--log-file`, and a lone `--`. Every name except the access substrings is compared exactly, so `--fallback-model` and `--effort` pass. Also checks a passthrough list offline. |
 | `executor_contract.py` / `executor_contract.md` | The callee-side contract both consult wrappers put before every prompt (role, response structure, handoff rules, context references), plus `ORCHESTRA_ROLE=executor` in the callee's environment. The caller's prompt stays byte-identical after the `=== DELEGATED TASK ===` delimiter and is never wrapped twice; the wrappers persist the composed prompt and report `executor_contract_sha`. A missing contract fails the call with exit `3`. Running the script reports the contract's hash. |
 | `agy_envelope.py` | Parse an Antigravity `--output-format json` envelope for `cli_consult.py`: fails closed on non-JSON, non-`SUCCESS`, or empty-`response` output, and turns `denied_actions`, soft-denial stderr, and deny-rule messages into warnings. Also re-checks a saved run offline (`--stdout-file`, `--stderr-file`). |
 | `model_resolver.py` | Resolve a CLI plug-in's version-free model policy (family, effort, top family) to the newest catalog id, with a TTL cache under `.claude/logs/model-cache/` that is refetched when the CLI executable changes, and an optional outdated-CLI warning (`model_policy.version_check`); imported by both consult wrappers; `--check-profiles` validates every `cli.json`. |
@@ -140,14 +140,15 @@ follow them too, so callers can handle all of them identically:
 
 ### Carve-outs
 
-Exactly two clauses have a documented exception:
+Exactly three clauses have a documented exception:
 
 | Clause | Exception | Why |
 |--------|-----------|-----|
 | Exactly one JSON object on stdout | `checkpointing/checkpoint.py`'s success path prints a human-readable report | It generates files, and the report says what it wrote. `--json` gives callers the machine-readable form. |
 | Injectable clock `--now ISO8601` | `update-lib-docs/lib_inventory.py` keeps `--today YYYY-MM-DD` | It stamps nothing; the date is an *input* it compares against, and the strict format is pinned by its tests. |
+| Standard library only | A TOML reader (`catchup/collect_repo_state.py`, `start-project/detect_stack.py`, `update-lib-docs/lib_inventory.py`) may import `tomli` as the `tomllib` fallback, only inside a `try` whose handler catches `ImportError` | Python 3.10, the supported floor, has no `tomllib`. Without `tomli` the script reports `TOML parsing needs Python 3.11+ or the tomli package` and degrades instead of crashing, so it still runs wherever `python3` does. Any other third-party import, guarded or not, still fails. |
 
-**A third carve-out requires an entry in the template repository's design
+**A further carve-out requires an entry in the template repository's design
 log** (`TEMPLATE_DESIGN_LOG.md`, which is not installed downstream), in the
 same commit, naming the clause, the script, and the failure mode the exception does
 not reintroduce. This is not ceremony: the `--project-root` exemption for the two
@@ -167,7 +168,7 @@ object with `ok: false` and exit `1` on an unknown flag, one JSON object with a
 boolean `ok` that agrees with the exit code on a real invocation, no traceback,
 documented exit codes inside the shared vocabulary, `artifacts` present in any
 script that creates files, `--now` on any script that reads the clock (exactly
-one reading), stdlib-only imports, no bare `except:` / `shell=True` /
+one reading), stdlib-only imports (the guarded `tomli` fallback aside), no bare `except:` / `shell=True` /
 `2>/dev/null`, and `codex exec` only through the wrapper. Every script must
 also register a success invocation there or name the test file that covers its
 success path.

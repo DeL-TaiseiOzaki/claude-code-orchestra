@@ -292,6 +292,17 @@ def test_a_shim_claude_md_does_not_block_the_conversion(project: Path) -> None:
     assert payload["instruction_shadowing"]["shim"] == ["CLAUDE.md"]
 
 
+def test_a_nested_claude_md_import_still_blocks_the_conversion(project: Path) -> None:
+    """.claude/CLAUDE.md imports .claude/AGENTS.md, so it is never a shim."""
+    (project / ".claude" / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+    code, payload = run(project, "--input", str(write_input(project, FACTS)), "--apply")
+
+    assert code == 2
+    assert ".claude/CLAUDE.md" in payload["error"]
+    assert (project / "AGENTS.md").read_text(encoding="utf-8") == SKELETON
+
+
 def test_a_file_without_orchestra_sections_is_not_converted(project: Path) -> None:
     (project / "AGENTS.md").write_text("# Hand-written\n", encoding="utf-8")
 

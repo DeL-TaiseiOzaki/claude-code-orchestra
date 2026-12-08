@@ -334,8 +334,45 @@ def _prep_codex_profile_and_catalog(root: Path) -> None:
     )
 
 
+def _prep_agy_envelope(root: Path) -> None:
+    """A saved SUCCESS envelope, as ``agy --output-format json`` prints it."""
+    (root / "response.json").write_text(
+        json.dumps({"status": "SUCCESS", "response": "done", "conversation_id": "c-1"}),
+        encoding="utf-8",
+    )
+
+
+def _prep_skeleton_project(root: Path) -> None:
+    """An unconverted project: the shipped skeleton plus the minimal facts.
+
+    The run stays a preview, so the only write is the preview file under
+    ``.claude/logs/``.
+    """
+    (root / "AGENTS.md").write_bytes(
+        (
+            SKILLS_DIR / "start-project" / "references" / "agents-skeleton.md"
+        ).read_bytes()
+    )
+    (root / "facts.json").write_text(
+        json.dumps({"project_name": "X", "identity": "Y"}), encoding="utf-8"
+    )
+
+
 SUCCESS_CASES: dict[Path, tuple[Callable[[Path], None], list[str]]] = {
     SKILLS_DIR / "_shared" / "verify.sh": (_prep_nothing, ["--allow-no-gates"]),
+    SKILLS_DIR / "_shared" / "executor_contract.py": (_prep_nothing, []),
+    SKILLS_DIR / "_shared" / "cli_args.py": (
+        _prep_nothing,
+        ["--cli-arg=--max-turns", "--cli-arg", "8"],
+    ),
+    SKILLS_DIR / "_shared" / "agy_envelope.py": (
+        _prep_agy_envelope,
+        ["--stdout-file", "response.json"],
+    ),
+    SKILLS_DIR / "start-project" / "write_agents_md.py": (
+        _prep_skeleton_project,
+        ["--input", "facts.json"],
+    ),
     SKILLS_DIR / "_shared" / "model_resolver.py": (
         _prep_codex_profile_and_catalog,
         ["--cli", "codex", "--catalog-file", "catalog.json"],
@@ -367,7 +404,7 @@ SUCCESS_EXEMPT: dict[Path, str] = {
     SKILLS_DIR / "simplify" / "simplify_gate.py": "tests/test_simplify_gate.py",
     # Needs a real test run / a complete agent bootstrap to succeed.
     SKILLS_DIR / "_shared" / "run_tests.py": "tests/test_run_tests.py",
-    SKILLS_DIR / "init" / "detect_stack.py": "tests/test_detect_stack.py",
+    SKILLS_DIR / "start-project" / "detect_stack.py": "tests/test_detect_stack.py",
     # Resolved paths are asserted directly there, including the relative form.
     SKILLS_DIR / "_shared" / "workspace.py": "tests/test_workspace.py",
 }
@@ -529,13 +566,51 @@ def test_documented_exit_codes_are_from_the_shared_vocabulary(script: Path) -> N
 # other clause here, so it cannot become a back door for an unchecked helper.
 SHARED_MODULES = {path.stem for path in (SKILLS_DIR / "_shared").glob("*.py")}
 
+# `tomllib` is stdlib from Python 3.11, the floor for TOML parsing, but the
+# project supports 3.10 where `sys.stdlib_module_names` lacks it. It therefore
+# counts as stdlib whatever interpreter runs this test.
+VERSION_GATED_STDLIB = {"tomllib"}
 
-@pytest.mark.parametrize("script", PYTHON_SCRIPTS, ids=_script_id)
-def test_no_third_party_imports(script: Path) -> None:
-    """The README states stdlib-only; nothing verified it, so the first
-    `import yaml` would have landed unnoticed and broken every environment
-    that has python3 but not that package."""
-    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+# `tomli` is the one third-party module a script may import, and only as a
+# guarded fallback for `tomllib` on 3.10: the import must sit in a `try` body
+# whose handler catches an ImportError, so its absence degrades instead of
+# crashing. An unguarded `import tomli`, or any other third-party module
+# (guarded or not), still fails the stdlib-only clause.
+GUARDED_FALLBACK_MODULES = {"tomli"}
+IMPORT_ERROR_NAMES = {"ImportError", "ModuleNotFoundError"}
+
+
+def _handler_catches_import_error(handler: ast.ExceptHandler) -> bool:
+    caught = handler.type
+    if caught is None:
+        return False
+    candidates = caught.elts if isinstance(caught, ast.Tuple) else [caught]
+    return any(
+        isinstance(candidate, ast.Name) and candidate.id in IMPORT_ERROR_NAMES
+        for candidate in candidates
+    )
+
+
+def _import_error_guarded_nodes(tree: ast.AST) -> set[int]:
+    """ids of every node inside the body of a `try` that catches ImportError."""
+    guarded: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        if not any(_handler_catches_import_error(h) for h in node.handlers):
+            continue
+        for statement in node.body:
+            guarded.update(id(child) for child in ast.walk(statement))
+    return guarded
+
+
+def _non_stdlib_imports(
+    source: str, siblings: frozenset[str] = frozenset()
+) -> list[str]:
+    """Top-level modules imported by *source* that break the stdlib-only clause."""
+    tree = ast.parse(source)
+    guarded = _import_error_guarded_nodes(tree)
+    offenders: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots = [alias.name.split(".")[0] for alias in node.names]
@@ -547,9 +622,91 @@ def test_no_third_party_imports(script: Path) -> None:
         else:
             continue
         for root in roots:
-            assert root in sys.stdlib_module_names or root in SHARED_MODULES, (
-                f"{_script_id(script)} imports non-stdlib {root!r}"
-            )
+            if root in sys.stdlib_module_names or root in SHARED_MODULES:
+                continue
+            if root in siblings or root in VERSION_GATED_STDLIB:
+                continue
+            if root in GUARDED_FALLBACK_MODULES and id(node) in guarded:
+                continue
+            offenders.append(root)
+    return offenders
+
+
+@pytest.mark.parametrize("script", PYTHON_SCRIPTS, ids=_script_id)
+def test_no_third_party_imports(script: Path) -> None:
+    """The README states stdlib-only; nothing verified it, so the first
+    `import yaml` would have landed unnoticed and broken every environment
+    that has python3 but not that package."""
+    # A module next to the script is a sibling for the same reason `_shared/`
+    # ones are: Python puts the script's own directory on sys.path, and the
+    # sibling is itself a bundled script that this test also checks.
+    siblings = frozenset(
+        path.stem for path in script.parent.glob("*.py") if path != script
+    )
+    offenders = _non_stdlib_imports(script.read_text(encoding="utf-8"), siblings)
+    assert not offenders, f"{_script_id(script)} imports non-stdlib {offenders!r}"
+
+
+GUARDED_TOMLI_SOURCE = """
+try:
+    import tomllib
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
+"""
+
+
+def test_import_check_accepts_tomllib_and_a_guarded_tomli_fallback() -> None:
+    assert _non_stdlib_imports(GUARDED_TOMLI_SOURCE) == []
+
+
+def test_import_check_accepts_tomli_guarded_by_an_import_error_tuple() -> None:
+    source = (
+        "try:\n    import tomli\nexcept (ImportError, ValueError):\n    tomli = None\n"
+    )
+    assert _non_stdlib_imports(source) == []
+
+
+def test_import_check_rejects_an_unguarded_tomli_import() -> None:
+    assert _non_stdlib_imports("import tomli\n") == ["tomli"]
+    assert _non_stdlib_imports("from tomli import loads\n") == ["tomli"]
+
+
+def test_import_check_rejects_tomli_whose_try_catches_something_else() -> None:
+    source = "try:\n    import tomli\nexcept ValueError:\n    pass\n"
+    assert _non_stdlib_imports(source) == ["tomli"]
+
+
+def test_import_check_rejects_tomli_imported_in_the_handler_not_the_try_body() -> None:
+    source = "try:\n    pass\nexcept ImportError:\n    import tomli\n"
+    assert _non_stdlib_imports(source) == ["tomli"]
+
+
+def test_import_check_rejects_other_third_party_modules_even_when_guarded() -> None:
+    source = "try:\n    import requests\nexcept ImportError:\n    requests = None\n"
+    assert _non_stdlib_imports(source) == ["requests"]
+    assert _non_stdlib_imports("import requests\n") == ["requests"]
+
+
+def test_import_check_accepts_a_sibling_only_when_it_is_named() -> None:
+    source = "from write_agents_md import find_instruction_shadows\n"
+    assert _non_stdlib_imports(source) == ["write_agents_md"]
+    assert _non_stdlib_imports(source, frozenset({"write_agents_md"})) == []
+
+
+def test_the_tomllib_scripts_use_the_guarded_fallback() -> None:
+    """Each TOML reader imports tomli only inside the ImportError guard, so a
+    bare Python 3.10 degrades with a warning instead of crashing."""
+    for relative in (
+        "catchup/collect_repo_state.py",
+        "start-project/detect_stack.py",
+        "update-lib-docs/lib_inventory.py",
+    ):
+        source = (SKILLS_DIR / relative).read_text(encoding="utf-8")
+        assert "import tomli as tomllib" in source, relative
+        assert "tomli" not in _non_stdlib_imports(source), relative
 
 
 # --- 13. an unwritable .claude/ is reported, never a traceback ---------------

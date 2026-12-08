@@ -64,10 +64,13 @@ Read these fields before writing anything:
   `unrecognized` (the project's own file, with no `## Agent Roles` /
   `## Orchestra References` to carry forward: step 4 adopts it), or `missing`.
 - `instruction_shadowing` — `owned` / `shim` / `ancestor` lists. A shim is a
-  regular file whose only line, apart from blank lines and one-line HTML
-  comments, is `@AGENTS.md` or `@./AGENTS.md`. `bootstrap_warnings` names each
-  `ancestor` file in a parent directory: tell the user about every one, because
-  Claude Code skips `AGENTS.md` while it exists and the project cannot remove it.
+  regular `CLAUDE.md` or `CLAUDE.local.md` (never a symlink, never
+  `.claude/CLAUDE.md`, whose import would resolve to `.claude/AGENTS.md`) whose
+  only line, apart from blank lines and one-line HTML comments, is `@AGENTS.md`
+  or `@./AGENTS.md` — the rule `scripts/check.sh`, `install.sh` and `update.sh`
+  apply. `bootstrap_warnings` names each `ancestor` file in a parent directory:
+  tell the user about every one, because Claude Code skips `AGENTS.md` while it
+  exists and the project cannot remove it.
 
 Exit codes: `0` normal · `1` bad arguments, including a `--project-root` that is
 not a directory · `2` the agent bootstrap is invalid — `ok: false` and `error`

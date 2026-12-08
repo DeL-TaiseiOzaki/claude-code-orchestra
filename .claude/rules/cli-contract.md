@@ -28,13 +28,21 @@ a stalled call has no deadline.
 |--------|-----------|-------|
 | Claude Code | `python3 .claude/skills/_shared/cli_consult.py --cli claude --prompt-file <path>` | Wraps `claude -p --output-format json`; returns the envelope's `result` as the response and its `session_id` for chaining via `--resume` |
 | Codex | `python3 .claude/skills/_shared/codex_consult.py --prompt-file <path>` | Wraps `codex exec`; sandbox modes and `--config` overrides are validated there. Flags and exit codes: `.claude/skills/codex-system/SKILL.md` |
-| Antigravity | `python3 .claude/skills/_shared/cli_consult.py --cli antigravity --prompt-file <path>` | Wraps `agy -p <prompt> --output-format json --print-timeout <n>s [--mode plan --settings <deny-rules>] [--add-dir=<dir>] --model <id>`; a non-`SUCCESS` status, an unparseable envelope, or an empty response fails the call, and refusals are reported as `warnings` and `denied_actions`. Details: `.claude/skills/antigravity-system/SKILL.md` |
+| Antigravity | `python3 .claude/skills/_shared/cli_consult.py --cli antigravity --prompt-file <path>` | Wraps `agy -p <prompt> --output-format json --print-timeout <n>s [--mode plan --settings <deny-rules>] [--add-dir=<dir>] --model <id>`. Exit `3`, with the raw stdout saved as the response, when the envelope is not JSON (`antigravity did not return a JSON envelope`), its status is not `SUCCESS` (`antigravity reported status <S>`, `missing` when absent), or its response is empty (`antigravity returned an empty response`). Refusals do not fail the call: they are reported in `denied_actions` and `warnings` (`antigravity refused <n> action(s): …`, `antigravity stderr reports a soft denial: …`, `a deny rule blocked at least one action …`). Details: `.claude/skills/antigravity-system/SKILL.md` |
 
 Both wrappers share one contract: prompt via `--prompt-file`/`--prompt-stdin`
 as a single argv element (no shell), stdin closed, a timeout, stdout and stderr
 captured under `.claude/logs/<cli>/`, and exactly one JSON object on stdout
-(`ok`, `exit_code`, `response_file`, `response_head`, `error`, …) with exit
-codes `0` ok / `1` bad args / `2` CLI not on PATH / `3` failed or timed out.
+(`ok`, `exit_code`, `response_file`, `response_head`, `executor_contract_sha`,
+`error`, …) with exit codes `0` ok / `1` bad args / `2` CLI not on PATH (for
+`cli_consult.py`, also an invalid plug-in profile) / `3` failed or timed out.
+
+`cli_consult.py` additionally takes `--add-dir DIR` (repeatable) and reports
+the resolved absolute directories as `add_dirs`. Each must exist
+(`--add-dir is not a directory: …`, exit `1`) and is sent attached,
+`--add-dir=<dir>`; a plug-in whose profile has no `add_dir_flag` refuses it
+(`--add-dir is not supported for --cli <cli>`, exit `1`). A callee on PATH
+that exec cannot start fails with `cannot start <cli>: …` (exit `3`).
 
 Rules:
 
@@ -94,8 +102,8 @@ Rules:
   A direct `codex exec` is logged too, but with all four of those fields
   `null` — the missing provenance is the reason the wrapper is mandated.
 - Prefer the project's own delegation skills and agents (`codex-system`,
-  `general-purpose-opus`, `antigravity-delegate`) over an ad-hoc wrapper call when one already covers
-  the task.
+  `general-purpose-opus`, `antigravity-delegate`) over an ad-hoc wrapper call
+  when one already covers the task.
 
 ## Guardrails (Completion Verification)
 
