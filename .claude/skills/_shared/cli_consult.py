@@ -629,7 +629,9 @@ def main() -> int:  # noqa: C901 — single-function CLI entry point
 
     # --- The callee must know it is a delegated executor, not the main agent ---
     try:
-        prompt, contract_sha = executor_contract.prepare_prompt(prompt)
+        prompt, contract_sha = executor_contract.prepare_prompt(
+            prompt, timeout_sec=args.timeout
+        )
     except executor_contract.ContractError as exc:
         _emit({"ok": False, "cli": args.cli, "error": str(exc), "artifacts": []})
         return EXIT_FAILED

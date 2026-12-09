@@ -46,11 +46,33 @@ READ_ONLY_SETTINGS = json.dumps(
 )
 
 
-def composed(prompt: str) -> str:
-    """What the wrapper must send: the executor contract, the delimiter, then
-    the caller's prompt byte for byte. Built from the asset file directly, not
-    from the module under test."""
-    return f"{EXECUTOR_CONTRACT.rstrip()}\n\n=== DELEGATED TASK ===\n\n{prompt}"
+# The wrapper's --timeout default, which it states to the callee.
+DEFAULT_TIMEOUT_SEC = 900
+
+
+def time_limit(timeout: int) -> str:
+    """The time-limit section the wrapper adds after the contract. Spelled out
+    here rather than taken from the module under test."""
+    duration = f"{timeout} seconds"
+    if timeout >= 60:
+        duration += f" (about {round(timeout / 60)} minutes)"
+    return (
+        "## Time Limit\n\n"
+        f"The wrapper stops this run after {duration} of wall-clock time; "
+        "anything not reported by then is lost. Plan the work so you finish "
+        "and report within that limit. If the task will not fit, stop early "
+        "and report what is done, what remains, and how to continue."
+    )
+
+
+def composed(prompt: str, timeout: int = DEFAULT_TIMEOUT_SEC) -> str:
+    """What the wrapper must send: the executor contract, the time limit, the
+    delimiter, then the caller's prompt byte for byte. Built from the asset
+    file directly, not from the module under test."""
+    return (
+        f"{EXECUTOR_CONTRACT.rstrip()}\n\n{time_limit(timeout)}\n\n"
+        f"=== DELEGATED TASK ===\n\n{prompt}"
+    )
 
 
 # Linux MAX_ARG_STRLEN (131072) minus the NUL terminator.
@@ -620,7 +642,7 @@ def test_antigravity_read_only_maps_to_plan_mode_and_verifies_no_edits(
     argv = json.loads(argv_log.read_text(encoding="utf-8"))
     assert argv[1:] == [
         "-p",
-        composed("Objective: review"),
+        composed("Objective: review", timeout=100),
         "--output-format",
         "json",
         "--print-timeout",

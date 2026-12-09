@@ -1,79 +1,53 @@
 # Coding Principles
 
-Core coding rules to always follow.
+Defaults for code where the project has not set its own convention. The
+surrounding code and the project's own rules (root `AGENTS.md`, linters,
+formatter settings) take precedence: a change that matches its neighbours is
+easier to review than one that follows a generic rule. Examples are Python, the
+template's default stack; apply the idea, not the syntax, elsewhere.
 
 ## Simplicity First
 
-- Choose readable code over complex code
-- Avoid over-abstraction
-- Prioritize "understandable" over "working"
+Prefer the plain version a reader understands at once over a clever or
+abstract one. Add an abstraction when a second real use needs it, not in
+anticipation: an unused layer is code someone has to read and maintain.
 
 ## Single Responsibility
 
-- One function does one thing only
-- One class has one responsibility only
-- Target 200-400 lines per file (max 800)
+Keep a function to one job and a module to one concern, so a change has one
+obvious place to go. As a rough guide, files of 200-400 lines stay easy to
+navigate; one far past 800 is usually doing several things.
 
 ## Early Return
 
-```python
-# Bad: Deep nesting
-def process(value):
-    if value is not None:
-        if value > 0:
-            return do_something(value)
-    return None
+Handle the exceptional cases first and return, so the main path is not buried
+in nesting:
 
-# Good: Early return
-def process(value):
-    if value is None:
-        return None
-    if value <= 0:
+```python
+def process(value: int | None) -> Result | None:
+    if value is None or value <= 0:
         return None
     return do_something(value)
 ```
 
-## Type Hints Required
+## Type Annotations
 
-All functions must have type annotations:
+In a typed codebase, annotate function signatures: they document the
+contract and let the type checker catch misuse at the boundary.
 
-```python
-def call_llm(
-    prompt: str,
-    model: str = "default-model",
-    max_tokens: int = 1000
-) -> str:
-    ...
-```
+## Prefer New Values to Mutation
 
-## Immutability
+When data is shared, build a new value rather than mutating it in place
+(`{**data, "new_key": value}`), so a caller holding the old one is not
+surprised. Mutating a local you own is fine.
 
-Create new objects instead of mutating existing ones:
+## Naming
 
-```python
-# Bad: Mutating existing object
-data["new_key"] = value
+Follow the language's convention (in Python: `snake_case` functions and
+variables, `PascalCase` classes, `UPPER_SNAKE_CASE` constants) and name things
+for what they mean (`user_count`, not `x`).
 
-# Good: Creating new object
-new_data = {**data, "new_key": value}
-```
+## Named Constants
 
-## Naming Conventions
-
-- **Variables/Functions**: snake_case (English)
-- **Classes**: PascalCase (English)
-- **Constants**: UPPER_SNAKE_CASE (English)
-- **Meaningful names**: `user_count` over `x`
-
-## No Magic Numbers
-
-```python
-# Bad
-if retry_count > 3:
-    ...
-
-# Good
-MAX_RETRIES = 3
-if retry_count > MAX_RETRIES:
-    ...
-```
+Give a number with meaning a name (`MAX_RETRIES = 3`), so the reader learns why
+it is 3 and every use changes together.

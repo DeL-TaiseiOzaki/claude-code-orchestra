@@ -1,8 +1,8 @@
 # Bug Report Template
 
 Template contract for the Phase 1 Bug Report artifact.
-All sections are REQUIRED unless marked otherwise.
-`{placeholder}` tokens are filled by the orchestrator from error details, Opus subagent analysis, and Codex initial hypotheses.
+Fill every section; the section marked OPTIONAL is included only when a Codex consult ran.
+`{placeholder}` tokens are filled by the Lead from the error details, the context analysis, and the initial hypotheses.
 
 ---
 
@@ -27,12 +27,11 @@ All sections are REQUIRED unless marked otherwise.
 - Files involved: {list}
 - Related tests: {list with pass/fail status}
 
-### Initial Hypotheses (informed by Codex analysis)
-1. {Hypothesis A}: {brief reasoning} -- Codex confidence: {high/medium/low}
-2. {Hypothesis B}: {brief reasoning} -- Codex confidence: {high/medium/low}
-3. {Hypothesis C}: {brief reasoning} -- Codex confidence: {high/medium/low}
+### Initial Hypotheses
+1. {Hypothesis A}: {brief reasoning; check that confirms or eliminates it} -- confidence: {high/medium/low}
+2. {Hypothesis B}: {brief reasoning; check that confirms or eliminates it} -- confidence: {high/medium/low}
 
-### Codex Pattern Recognition
+### Codex Pattern Recognition (OPTIONAL -- only if the Phase 1 Codex consult ran)
 - Error pattern: {Codex's classification of the error type}
 - Known similar patterns: {any patterns Codex identified}
 - Recommended investigation priority: {Codex's suggested order}

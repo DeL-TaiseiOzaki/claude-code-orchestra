@@ -1,107 +1,62 @@
 # Testing Rules
 
-Guidelines for writing tests.
+Defaults for tests where the project has not set its own convention. Follow the
+existing suite's layout, naming, fixtures, and tools first: a test that looks
+like its neighbours is one the next reader can maintain. Examples use pytest,
+the template's default stack.
 
-## Core Principles
+## What to Cover
 
-- **TDD recommended**: Write tests first
-- **Coverage target**: 80% or higher
-- **Execution speed**: Unit tests should be fast (< 100ms per test)
+A test exists to show that a behavior works and to catch it breaking later.
+For a change, cover the behavior it adds or alters:
 
-## Test Structure
+- the normal path;
+- boundaries (empty, minimum, maximum) and the edge cases the code handles
+  specially (`None`, special characters);
+- error paths: invalid input and failing dependencies.
 
-### AAA Pattern
+If the project sets a coverage threshold, that threshold is the gate. Without
+one, judge coverage by whether the behavior above is exercised, not by a
+percentage.
+
+Writing the test first (TDD, the `/tdd` skill) helps when the expected behavior
+is clear and the design is not, because the test fixes the interface before
+the code exists.
+
+## Keep Tests Independent and Fast
+
+- No test depends on another test's side effects or on run order, so a failure
+  points at one cause and the suite can run in any order or in parallel.
+- Replace external services (network, paid APIs, clocks) with fakes or mocks,
+  so tests are deterministic and cost nothing to run.
+- Keep unit tests fast; a slow test belongs in a separately runnable group,
+  because a suite people avoid running stops catching regressions.
+
+## Structure
+
+Arrange the inputs, act once, then assert, so each test reads as one claim:
 
 ```python
-def test_user_creation():
-    # Arrange
+def test_create_user_with_valid_data_returns_user():
     user_data = {"name": "Alice", "email": "alice@example.com"}
 
-    # Act
     user = create_user(user_data)
 
-    # Assert
     assert user.name == "Alice"
-    assert user.email == "alice@example.com"
 ```
 
-### Naming Convention
+Name a test after the behavior and condition it checks
+(`test_{target}_{condition}_{expected_result}`), so a failure explains itself.
+Shared setup goes in fixtures (`tests/conftest.py` in pytest).
 
-```python
-# test_{target}_{condition}_{expected_result}
-def test_create_user_with_valid_data_returns_user():
-    ...
-
-def test_create_user_with_invalid_email_raises_error():
-    ...
-```
-
-## Test Case Coverage
-
-For each feature, consider:
-
-1. **Happy path**: Basic functionality
-2. **Boundary values**: Min, max, empty
-3. **Error cases**: Invalid input, error conditions
-4. **Edge cases**: None, empty string, special characters
-
-## Mocking
-
-Mock external dependencies:
-
-```python
-from unittest.mock import Mock, patch
-
-@patch("module.external_api_call")
-def test_with_mocked_api(mock_api):
-    mock_api.return_value = {"status": "ok"}
-    result = function_under_test()
-    assert result == expected
-```
-
-## Fixtures
-
-Common setup goes in `conftest.py`:
-
-```python
-# tests/conftest.py
-import pytest
-
-@pytest.fixture
-def sample_user():
-    return User(name="Test", email="test@example.com")
-
-@pytest.fixture
-def db_session():
-    session = create_session()
-    yield session
-    session.rollback()
-```
-
-## Commands
+## Commands (pytest via uv)
 
 ```bash
-# All tests
-uv run pytest -v
-
-# Specific file
-uv run pytest tests/test_user.py -v
-
-# Specific test
-uv run pytest tests/test_user.py::test_create_user -v
-
-# With coverage
-uv run pytest --cov=src --cov-report=term-missing
-
-# Stop on first failure
-uv run pytest -x
+uv run pytest -v                                   # all tests
+uv run pytest tests/test_user.py::test_create_user  # one test
+uv run pytest -x                                   # stop on first failure
+uv run pytest --cov=src --cov-report=term-missing  # with coverage
 ```
 
-## Checklist
-
-- [ ] Happy path is tested
-- [ ] Error cases are tested
-- [ ] Boundary values are tested
-- [ ] Tests are independent (no order dependency)
-- [ ] External dependencies are mocked
-- [ ] Tests run fast
+Never delete, skip, or loosen a test to make a suite pass; fix the code or
+report the failure.

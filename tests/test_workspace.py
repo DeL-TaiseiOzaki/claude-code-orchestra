@@ -104,7 +104,7 @@ def test_required_keys_match_spec() -> None:
         "feature": ("brief", "codebase_scan"),
         "spike": ("brief", "research", "feasibility", "report"),
         "troubleshoot": ("bug_report", "context", "root_cause", "impact"),
-        "team-execute": ("review_security", "review_quality", "review_tests"),
+        "team-execute": (),
         "plan": ("plan_doc",),
         "research-lib": ("lib_doc",),
         "design-tracker": ("design_input",),
@@ -117,6 +117,25 @@ def test_diagnosis_is_not_a_default_required_key() -> None:
     is not supposed to exist yet, so Phase 3 asks for it with --require."""
     assert "diagnosis" in workspace.PATH_TEMPLATES["troubleshoot"]
     assert "diagnosis" not in workspace.REQUIRED_KEYS["troubleshoot"]
+
+
+def test_team_execute_reviews_are_required_only_when_requested(
+    tmp_path: Path,
+) -> None:
+    """team-execute reviews only the dimensions a change warrants, so --verify
+    requires a review report only when the caller names it with --require."""
+    for key in ("review_security", "review_quality", "review_tests"):
+        assert key in workspace.PATH_TEMPLATES["team-execute"]
+    slug_args = ("--skill", "team-execute", "--slug", "auth", "--verify")
+    report = tmp_path / ".claude/docs/research/review-security-auth.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("# Security review\n\nNo findings.\n", encoding="utf-8")
+
+    reviewed = run_workspace(tmp_path, *slug_args, "--require", "review_security")
+    skipped = run_workspace(tmp_path, *slug_args, "--require", "review_tests")
+
+    assert reviewed.returncode == 0, reviewed.stdout
+    assert skipped.returncode == 2, skipped.stdout
 
 
 def test_every_skill_has_a_template_for_each_required_key() -> None:

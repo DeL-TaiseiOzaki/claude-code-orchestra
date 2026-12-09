@@ -17,7 +17,7 @@
 | Executor contract (callee side) | normative           | `.claude/skills/_shared/executor_contract.md` | Prepended by both consult wrappers with `ORCHESTRA_ROLE=executor`: role, response structure, handoff |
 | Project setup                 | normative             | `.claude/skills/start-project/`               | `/start-project`: converts `AGENTS.md` (`write_agents_md.py`), DESIGN.md, identity pointer |
 | Tier definitions              | normative             | `.claude/rules/tiers.md`                            | 3-tier hierarchy (default/sol/fable) |
-| Delegation-first policy       | normative             | `.claude/rules/delegation.md`                       | Self-handle list, mandatory triggers, route table, subagent prompt contract |
+| Delegation policy             | normative             | `.claude/rules/delegation.md`                       | When delegation pays, route table, subagent prompt contract, checking results |
 | Codex plug-in                 | normative             | `.claude/skills/`                             | `codex-system`: wrapper policy in `cli.json`, usage in `SKILL.md` |
 | Antigravity plug-in           | normative             | `.claude/skills/`                             | `antigravity-system`: wrapper policy in `cli.json`, usage in `SKILL.md` |
 | Shared rules                  | normative             | `.claude/rules/`                              | Coding, testing, security, routing, and state rules |

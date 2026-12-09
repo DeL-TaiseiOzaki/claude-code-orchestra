@@ -1,8 +1,8 @@
 # Spike Report Template
 
 Template contract for the Phase 3 Spike Report artifact (saved to `.claude/docs/research/spike-{topic}.md`).
-All sections are REQUIRED unless marked OPTIONAL.
-`{placeholder}` tokens are filled by the orchestrator from Phase 2 teammate outputs and Codex final evaluation.
+Fill every section; a section marked OPTIONAL may be left out when it does not apply.
+`{placeholder}` tokens are filled by the Lead from the Phase 2 research and feasibility files and the Phase 3 evaluation.
 
 ---
 
@@ -43,7 +43,7 @@ All sections are REQUIRED unless marked OPTIONAL.
 |------|-----------|--------|------------|
 | {risk 1} | {H/M/L} | {H/M/L} | {strategy} |
 
-## Prototype Results (if applicable)
+## Prototype Results (OPTIONAL -- PROTOTYPE mode only)
 - Tested: {what was tested}
 - Result: {VALIDATED / INVALIDATED / INCONCLUSIVE}
 - Evidence: {observations}

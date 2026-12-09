@@ -95,13 +95,17 @@ Rules:
   the profile's family at its effort on every call (Codex `sol` at `xhigh`,
   Antigravity `neon` at `high`); `--top` selects the top family (Codex `astra`,
   Antigravity `carbon`). `--model` is an explicit per-call override only.
-- Bound the call: keep the wrapper's timeout, and cap agentic turns for
-  long-running peers where the callee supports it (e.g.
-  `--cli-arg=--max-turns --cli-arg 8` for Claude Code). With no sandbox in the
-  way, the turn cap and the timeout are what bound a run that goes wrong.
-- The caller MUST independently verify the callee's result per the Guardrails
-  below — a delegated CLI is never trusted on its self-report. This applies in
-  both directions: a Codex main agent verifies a `claude -p` result exactly as a
+- Bound the call: keep the wrapper's timeout as the hard backstop. The wrapper
+  tells the callee that limit in its prompt, so the callee can plan to finish
+  and report within it; a run that needs longer gets a larger `--timeout`, not
+  a callee that is cut off mid-task. A turn cap, where the callee supports one
+  (`--cli-arg=--max-turns --cli-arg <n>` for Claude Code), is sized to the
+  task with room to spare: a cap smaller than the work stops the run before it
+  is done. With no sandbox in the way, the timeout and any turn cap are what
+  bound a run that goes wrong.
+- The caller verifies the callee's result itself per the Guardrails below:
+  a delegated CLI's self-report is not evidence. This applies in both
+  directions: a Codex main agent verifies a `claude -p` result exactly as a
   Claude main agent verifies a `codex exec` result.
 - Every wrapper call is appended to `.claude/logs/cli-tools.jsonl` by the
   `log-cli-tools.py` hook, so any runtime can read what was delegated, what
@@ -123,7 +127,7 @@ below tell you what to look for in them.
 
 ### (a) Independent Verification of Completion Reports
 
-The caller MUST run the acceptance checks from the original prompt AND inspect
+The caller runs the acceptance checks from the original prompt and inspects
 the delegated run's diff for:
 - Unapproved deletions (files or significant code blocks removed without
   justification in the prompt).
@@ -185,6 +189,6 @@ Reject completion if any of the following are detected:
 
 When verification fails:
 1. Report the specific failure(s) with evidence.
-2. Re-delegate ONCE with the original prompt plus failure context appended.
+2. Re-delegate once with the original prompt plus failure context appended.
 3. If the second attempt also fails verification, halt and require explicit
    user approval before proceeding.

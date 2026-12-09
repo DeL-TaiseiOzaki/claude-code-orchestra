@@ -31,7 +31,7 @@ and referenced by skills, rules, and configuration.
 ## Tier 2 -- `sol` (Long-Duration Executor)
 
 - **Scope**: Design, planning, complex implementation, long-running tasks.
-- **Selection criteria**: Multi-file changes with behavior impact, architecture
+- **Useful for**: Changes with lasting design impact, architecture
   decisions, complex algorithms, root-cause-unknown debugging.
 - **Permission boundary**: Full filesystem and network access by default (no
   sandbox): `codex_consult.py` sends `--sandbox danger-full-access` unless the
@@ -80,6 +80,6 @@ Multiple review mechanisms exist. Their scopes are distinct:
 
 | Mechanism                        | Scope                                          | Trigger                          |
 |----------------------------------|-------------------------------------------------|----------------------------------|
-| team-execute Phase 2 reviewers   | Per-change ship gate (security, quality, tests) | Every team-execute change        |
+| team-execute Phase 2 review      | Completion review of a team-execute change, dimensions chosen per change | After a team-execute implementation, or `--review-only` |
 | `/codex:adversarial-review`      | Code-level design challenge (external plugin)   | On-demand via codex-plugin-cc    |
 | **Fable (Tier 3)**               | RARE escalation: arbitration, unblocking, large-change final judgment, and landing the resolution | Manual escalation when stuck or high-stakes |

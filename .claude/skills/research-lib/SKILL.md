@@ -54,10 +54,14 @@ is the only place a version number lives.
 
 ## Research Items
 
-### Primary Tool: General-Purpose Subagent (Opus)
+### Research Route
 
-Use `general-purpose-opus` with WebSearch/WebFetch for comprehensive library
-research. Pass the resolved path and version into the prompt:
+Library research is mostly long web reading whose detail the conversation does
+not need, so a `general-purpose-opus` subagent with WebSearch/WebFetch usually
+pays: it keeps that reading out of the main context and returns the document
+path and a summary. For a small library whose documentation is already in
+context, research it directly. When delegating, pass the resolved path and
+version into the prompt:
 
 ```
 Agent tool:

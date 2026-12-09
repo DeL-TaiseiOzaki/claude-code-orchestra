@@ -1,8 +1,10 @@
 # Feature / Project Brief Templates
 
 Template contracts for the MODE=existing Feature Brief and MODE=greenfield Project Brief.
-Both sections are REQUIRED when the corresponding mode is active.
-`{placeholder}` tokens are filled by the orchestrator from user requirements, Opus codebase scan, and Codex scope assessment.
+Every section of the active mode's template is required: `validate_doc.py
+--contract feature-brief` checks them and auto-detects the variant from the
+headings. The lead fills the `{placeholder}` tokens from the user's
+requirements, the codebase scan, and the scope assessment.
 
 ---
 
@@ -23,11 +25,12 @@ Both sections are REQUIRED when the corresponding mode is active.
 - Include: {list}
 - Exclude: {list}
 
-### Complexity Classification (from Codex)
+### Complexity Classification
 - Classification: {SIMPLE / MODERATE / COMPLEX}
 - Estimated files: {count}
 - Estimated LOC: {range}
-- Implementation route: {Codex direct / Codex + review / team-execute}
+- Implementation route: {lead direct / Codex / team-execute}
+- Extra review: {none / team-execute --review-only}
 
 ### Integration Points
 - {Integration point 1}: {how the feature connects}

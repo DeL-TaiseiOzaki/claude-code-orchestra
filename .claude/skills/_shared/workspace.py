@@ -16,6 +16,8 @@ Usage:
     python3 workspace.py --skill design-tracker --title "Adopt DuckDB"
     python3 workspace.py --skill troubleshoot --slug login-500 --verify \
         --require diagnosis
+    python3 workspace.py --skill team-execute --slug auth --verify \
+        --require review_security --require review_tests
 
 Exit codes:
     0  resolved (preview) or created successfully
@@ -128,7 +130,9 @@ REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     "feature": ("brief", "codebase_scan"),
     "spike": ("brief", "research", "feasibility", "report"),
     "troubleshoot": ("bug_report", "context", "root_cause", "impact"),
-    "team-execute": ("review_security", "review_quality", "review_tests"),
+    # Review dimensions are chosen per change, so no review report is required
+    # by default: the skill passes --require for each dimension it reviewed.
+    "team-execute": (),
     "plan": ("plan_doc",),
     "research-lib": ("lib_doc",),
     "design-tracker": ("design_input",),

@@ -1,66 +1,57 @@
 # Debug Patterns Reference
 
-Common patterns for effective error/bug diagnosis and fix planning.
+Patterns for diagnosis and fix planning in `/troubleshoot`. Use the project's
+own runtime and test runner in place of the `uv run` examples.
 
 ## Diagnosis Strategy
 
 ### 1. Reproduce First
 
-Always confirm the error before diagnosing:
+Confirm the error before diagnosing it. Capture it with
+`.claude/skills/troubleshoot/repro.py` (Phase 1 Step 2) rather than an ad-hoc
+`tee`, so the failure log is keyed by label and survives the fix-verification
+run.
 
-```bash
-# Run the failing command/test
-uv run pytest tests/test_failing.py -v
-
-# Capture full output
-uv run python script.py 2>&1 | tee error_output.txt
-```
-
-If the error is **not reproducible**, investigate:
-- Environment differences (versions, OS, config)
-- Timing / race conditions
-- Data-dependent behavior
+If the error does not reproduce, compare environments (versions, OS, config),
+look for timing or race conditions, and check for data-dependent behavior --
+and keep what you observed apart from what you suspect.
 
 ### 2. Narrow the Scope
 
-Use binary search to isolate the problem:
+Bisect to find the introducing commit once a repeatable check can tell good
+revisions from bad. `repro.py --bisect-good <ref>` lists the candidate commits
+and prints the command to start; driving it is manual:
 
 ```bash
-# Git bisect — find the introducing commit
 git bisect start
 git bisect bad HEAD
 git bisect good <known-good-commit>
 # Test at each step, then:
 git bisect reset
-
-# Minimal reproduction — strip away unrelated code
-# Start with the failing test case and remove dependencies one by one
 ```
+
+Bisect in a separate worktree (`git worktree add`) when checking out old
+revisions would disturb uncommitted work. For a minimal reproduction, start
+from the failing test and remove dependencies one at a time.
 
 ### 3. Hypothesize, Then Verify
 
-For each hypothesis:
-
-| Step | Action |
-|------|--------|
-| State | "I think X causes Y because Z" |
-| Predict | "If X is the cause, then changing A should produce B" |
-| Test | Make the change, observe the result |
-| Conclude | Confirmed → proceed / Eliminated → next hypothesis |
+For each hypothesis, state the prediction it makes ("if X causes Y, changing A
+should produce B"), run the experiment that would distinguish it from the
+others, and record whether it was confirmed or eliminated. A failed experiment
+narrows the search; it is evidence, not a setback to retry.
 
 ## Fix Task Categories
 
-### 1. Test First (TDD for Bugs)
+### 1. Test First
 
-Write a failing test that captures the bug:
+Write a test that fails for the bug's actual reason before fixing it:
 
 ```python
 def test_parse_config_missing_key_raises_error():
     """Regression test for bug: parse_config returns None on missing key."""
-    # Arrange
     config = {"other_key": "value"}
 
-    # Act & Assert
     with pytest.raises(KeyError):
         parse_config(config, "missing_key")
 ```
@@ -97,20 +88,19 @@ Address collateral damage from the root cause:
 
 ### 4. Regression Guard
 
-Ensure the fix doesn't break other things:
+Run the quality gates (`.claude/skills/_shared/verify.sh`, Phase 3 Step 2) or
+the project's equivalents, for example:
 
 ```bash
-# Run full test suite
 uv run pytest -v
-
-# Run with coverage to check affected areas
 uv run pytest --cov=src --cov-report=term-missing
-
-# Run type checker
 uv run ty check src/
 ```
 
 ## Fix Task Granularity
+
+One task per independently verifiable change -- not one task for the whole
+bug, and not one per line.
 
 ### Too Coarse (Bad)
 ```
@@ -134,45 +124,33 @@ uv run ty check src/
 
 ## Common Bug Categories
 
-### 1. State Mutation Bugs
-- **Symptom**: Intermittent failures, order-dependent behavior
-- **Diagnosis**: Track variable state through execution flow
-- **Fix pattern**: Use immutable data, explicit state transitions
-
-### 2. Boundary / Edge Case Bugs
-- **Symptom**: Fails on specific inputs (None, empty, max values)
-- **Diagnosis**: Test with boundary values
-- **Fix pattern**: Input validation, early returns
-
-### 3. Concurrency Bugs
-- **Symptom**: Race conditions, deadlocks, intermittent failures
-- **Diagnosis**: Analyze shared state access patterns
-- **Fix pattern**: Locks, queues, immutable shared state
-
-### 4. Dependency / Integration Bugs
-- **Symptom**: Works locally, fails in CI or production
-- **Diagnosis**: Check version differences, API changes
-- **Fix pattern**: Pin versions, add integration tests
-
-### 5. Type / Contract Bugs
-- **Symptom**: TypeError, AttributeError, unexpected None
-- **Diagnosis**: Trace type flow through call chain
-- **Fix pattern**: Type hints, runtime validation, strict contracts
+| Category | Symptom | Diagnosis | Fix pattern |
+|----------|---------|-----------|-------------|
+| State mutation | Intermittent or order-dependent failures | Track the state's ownership and mutation through the flow | Immutable data, explicit state transitions |
+| Boundary / edge case | Fails on specific inputs (None, empty, max values) | Reduce the input; test boundary values | Input validation, early returns |
+| Concurrency | Races, deadlocks, intermittent failures | Analyze shared-state access and timing | Locks, queues, immutable shared state |
+| Dependency / integration | Works locally, fails in CI or production | Compare versions, configuration, API changes | Pin versions, add integration tests |
+| Type / contract | TypeError, AttributeError, unexpected None | Trace the type through the call chain | Type hints, runtime validation, strict contracts |
 
 ## Severity Classification
 
 | Severity | Criteria | Response |
 |----------|----------|----------|
-| **Critical** | Data loss, security breach, system down | Immediate fix required |
+| **Critical** | Data loss, security breach, system down | Fix immediately |
 | **High** | Core feature broken, no workaround | Fix before next release |
 | **Medium** | Feature degraded, workaround exists | Schedule fix |
 | **Low** | Minor annoyance, cosmetic issue | Fix when convenient |
 
-## When to Escalate
+## When to Get More Input
 
-Re-analyze or seek additional input when:
+Re-analyze, or bring in another perspective (a Codex consult, or parallel
+teammates on competing hypotheses -- see the skill's "When Codex Adds Value"
+and "Who Diagnoses"), when:
 
-1. **Multiple hypotheses remain** — Cannot narrow down the root cause
-2. **Fix introduces new failures** — The change has unexpected side effects
-3. **Scope expansion** — Bug is deeper than initially thought
-4. **External dependency** — Root cause is in a third-party library
+1. **Several hypotheses survive** -- the evidence does not separate them.
+2. **The fix introduces new failures** -- the change has side effects nobody
+   predicted.
+3. **The scope expands** -- the bug is deeper or wider than the bug report
+   assumed.
+4. **The root cause is in a dependency** -- check upstream issues and fixes
+   before patching around it.
