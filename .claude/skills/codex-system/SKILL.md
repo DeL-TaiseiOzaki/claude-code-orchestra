@@ -1,12 +1,11 @@
 ---
 name: codex-system
 description: |
-  Codex CLI handles planning, design, and complex code implementation.
-  Use for: architecture design, implementation planning, complex algorithms,
-  debugging (root cause analysis), trade-off evaluation, code review.
-  External research is NOT Codex's job — use general-purpose-opus instead.
-  Explicit triggers: "plan", "design", "architecture", "think deeper",
-  "analyze", "debug", "complex", "optimize".
+  How to consult Codex CLI through the shared wrapper for planning, design,
+  code review, complex implementation, or a stalled diagnosis: prompt contract,
+  sandbox modes, model policy, and how to verify what comes back. Use when an
+  independent second model is worth the round trip or the user asks for Codex;
+  external research belongs to general-purpose-opus, not Codex.
 metadata:
   short-description: Codex CLI — planning, design, and complex implementation
 ---
@@ -15,7 +14,7 @@ metadata:
 
 **Codex CLI handles planning, design, and complex code implementation.**
 
-> **Preflight (SSOT):** Update CLIs before each session — `claude update && npm install -g @openai/codex@latest`. Releases drift frequently (model names, flags, sandbox semantics), and an old Codex CLI's catalog does not list newer models, so the resolver would silently pick an old one. The resolver now warns when the installed CLI is older than the latest npm release (see [Model Policy](#model-policy)); the update itself stays manual. Other skills reference this line instead of repeating it.
+> **CLI version:** an old Codex CLI's catalog does not list newer models, so the resolver would pick an old one. The resolver warns when the installed CLI is older than the latest npm release (see [Model Policy](#model-policy)); when it does, update with `npm install -g @openai/codex@latest`. The update stays manual. Other skills reference this line instead of repeating it.
 > **Delegation policy (when to delegate)**: `.claude/rules/codex-delegation.md`
 
 ## Two Roles of Codex
@@ -36,7 +35,7 @@ metadata:
 
 ## When to Delegate
 
-Delegation policy — when to consult, when NOT to, and trigger criteria — lives in `.claude/rules/codex-delegation.md` (SSOT). This skill covers *how* to consult. The other half of "how" is **how to verify what came back**: `.claude/rules/cli-contract.md` → *Guardrails (Completion Verification)* is mandatory for every write-access call, and [Verify Before Trusting](#verify-before-trusting) below is its executable form. A delegated CLI is never trusted on its self-report.
+When a Codex consultation is worth its round trip, and when to work without it, lives in `.claude/rules/codex-delegation.md`. This skill covers *how* to consult. The other half of "how" is **how to verify what came back**: `.claude/rules/cli-contract.md` → *Guardrails (Completion Verification)* applies to every write-access call, and [Verify Before Trusting](#verify-before-trusting) below is its executable form. A delegated CLI's self-report is not evidence that the work is done.
 
 ## How to Consult
 
@@ -50,7 +49,7 @@ python3 .claude/skills/_shared/codex_consult.py (--prompt-file PATH | --prompt-s
 
 - Write the prompt body (Objective / Constraints / Relevant files / Acceptance checks / Output format) to a file and pass it via `--prompt-file`; use `--prompt-stdin` to pipe a short prompt instead. Any path works — the ad-hoc snippets below use `mktemp`, while skills write to `.claude/logs/codex/prompt-{label}.md` so the prompt sits next to the response the wrapper writes for it, which is what makes a disappointing answer diagnosable afterwards.
 - `--sandbox` defaults to the profile's `danger-full-access` (`.claude/skills/codex-system/cli.json`). Pass `--sandbox read-only` explicitly for planning and review calls — see Sandbox Modes below.
-- Model and effort are resolved per call, never pinned — see [Model Policy](#model-policy). `--model ID` is an explicit per-call override; `--family F` picks another family; `--top` picks the profile's top family; `--effort E` overrides the effort. `--label` is a `[a-z0-9-]+` slug used in the log filenames (default `consult`). `--timeout` defaults to 600 seconds. `--skip-git-repo-check` covers the non-Git working directory case — see `references/troubleshooting.md`.
+- Model and effort are resolved per call, never pinned — see [Model Policy](#model-policy). `--model ID` is an explicit per-call override; `--family F` picks another family; `--top` picks the profile's top family; `--effort E` overrides the effort. `--label` is a `[a-z0-9-]+` slug used in the log filenames (default `consult`). `--timeout` defaults to 600 seconds and is stated to Codex in the composed prompt, so size it to the task rather than leaving a long task to be cut off. `--skip-git-repo-check` covers the non-Git working directory case — see `references/troubleshooting.md`.
 - `--config KEY=VALUE` (repeatable) forwards a Codex config override, e.g. `--config model_reasoning_effort=low` for a cheap question. Keys naming a sandbox or approval setting are refused: `--sandbox` must stay the single visible statement of what Codex is allowed to touch.
 - The wrapper prints exactly one JSON object: `{ok, exit_code, model, family, effort, model_source, catalog_source, caller, label, sandbox, write_access, edits, timed_out, duration_sec, prompt_file, response_file, response_verified, stderr_file, response_chars, response_head, artifacts, warnings, error}`. `model_source` is `flag`, `env`, `resolved`, or `cli-default`; read `warnings` for fallbacks. `response_head` is only a ~400-char preview — read the file at `response_file` for the full response, and `stderr_file` (non-null whenever Codex wrote to stderr) when diagnosing a failure.
 - Exit codes: `0` succeeded · `1` bad args (including `--model` with `--family`/`--top`, or `--effort` with a caller effort `--config`) or unreadable prompt file · `2` `codex` not on PATH, or the Codex plug-in profile is missing or invalid · `3` codex exited non-zero or timed out, or an explicit `--family` could not be resolved.

@@ -14,8 +14,11 @@ an executor rather than the main agent. The contract is a bundled asset of the
 runtime, so it is resolved next to this script rather than under
 ``--project-root``: a wrapper pointed at a fixture project still sends the
 contract it ships with. A prompt that already starts with the composed header
-is not wrapped twice. ``oversized_argv_error`` checks the composed prompt
-against Linux's single-argument limit, since the contract counts against it.
+is not wrapped twice. When the wrapper passes its timeout, a ``## Time Limit``
+section after the contract tells the executor how long it has, so it can plan
+to finish and report inside the limit instead of being cut off mid-task.
+``oversized_argv_error`` checks the composed prompt against Linux's
+single-argument limit, since the contract counts against it.
 
 The command line reports the contract the wrappers would send, so a caller can
 confirm the asset is present and see its hash without spending a CLI call.
@@ -47,6 +50,7 @@ TASK_DELIMITER = "=== DELEGATED TASK ==="
 # Linux caps one argv string at MAX_ARG_STRLEN (131072 bytes, NUL included);
 # a longer element makes exec fail with E2BIG. Applied on every platform.
 MAX_ARG_BYTES = 131_071
+SECONDS_PER_MINUTE = 60
 
 EXIT_OK = 0
 EXIT_BAD_ARGS = 1
@@ -68,23 +72,48 @@ def load_contract(path: Path = CONTRACT_PATH) -> tuple[str, str]:
     return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def contract_header(contract: str) -> str:
+def time_limit_section(timeout_sec: int) -> str:
+    """The ``## Time Limit`` section telling the executor how long it has."""
+    duration = f"{timeout_sec} seconds"
+    if timeout_sec >= SECONDS_PER_MINUTE:
+        duration += f" (about {round(timeout_sec / SECONDS_PER_MINUTE)} minutes)"
+    return (
+        "## Time Limit\n\n"
+        f"The wrapper stops this run after {duration} of wall-clock time; "
+        "anything not reported by then is lost. Plan the work so you finish "
+        "and report within that limit. If the task will not fit, stop early "
+        "and report what is done, what remains, and how to continue."
+    )
+
+
+def contract_header(contract: str, timeout_sec: int | None = None) -> str:
     """The text placed before the caller's prompt."""
-    return f"{contract.rstrip()}\n\n{TASK_DELIMITER}\n\n"
+    parts = [contract.rstrip()]
+    if timeout_sec is not None:
+        parts.append(time_limit_section(timeout_sec))
+    return "\n\n".join(parts) + f"\n\n{TASK_DELIMITER}\n\n"
 
 
-def compose_prompt(contract: str, prompt: str) -> str:
+def is_composed(contract: str, prompt: str) -> bool:
+    """Whether *prompt* already starts with the contract and its delimiter."""
+    return prompt.startswith(f"{contract.rstrip()}\n\n") and (
+        f"\n\n{TASK_DELIMITER}\n\n" in prompt
+    )
+
+
+def compose_prompt(contract: str, prompt: str, timeout_sec: int | None = None) -> str:
     """Prefix *prompt* with the contract exactly once; the prompt is kept intact."""
-    header = contract_header(contract)
-    if prompt.startswith(header):
+    if is_composed(contract, prompt):
         return prompt
-    return header + prompt
+    return contract_header(contract, timeout_sec) + prompt
 
 
-def prepare_prompt(prompt: str, path: Path = CONTRACT_PATH) -> tuple[str, str]:
+def prepare_prompt(
+    prompt: str, path: Path = CONTRACT_PATH, timeout_sec: int | None = None
+) -> tuple[str, str]:
     """Return ``(composed_prompt, contract_sha256)``; raise ``ContractError``."""
     contract, sha = load_contract(path)
-    return compose_prompt(contract, prompt), sha
+    return compose_prompt(contract, prompt, timeout_sec), sha
 
 
 def oversized_argv_error(argv: list[str]) -> str | None:

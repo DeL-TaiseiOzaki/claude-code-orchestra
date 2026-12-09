@@ -1,6 +1,8 @@
 # Security Rules
 
-Security checklist to always verify when writing code.
+Checks for any code that handles secrets, external input, queries, HTML, or
+errors shown to users. They apply whatever the project's other conventions;
+examples are Python, the template's default stack.
 
 ## Secrets Management
 
@@ -67,7 +69,9 @@ logger.error(f"Database connection failed: {connection_string}")
 
 - Regular vulnerability checks: `pip-audit`, `safety`
 - Remove unused dependencies
-- Pin versions (`==` over `>=`)
+- In an application, pin exact versions (`==` over `>=`, or a lockfile) so a
+  compromised or broken release is not picked up silently; a library declares
+  compatible ranges instead
 
 ## Code Review Checklist
 

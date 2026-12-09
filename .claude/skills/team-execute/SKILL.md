@@ -1,72 +1,74 @@
 ---
 name: team-execute
 description: |
-  Two-phase Agent Teams execution — replaces the old /team-implement and /team-review skills.
-  Phase 1 IMPLEMENT (formerly /team-implement): parallel implementation with teammates per
-  module/layer, file-ownership separation, and a shared task list with dependencies.
-  Run after /feature plan approval.
-  Phase 2 REVIEW (formerly /team-review): specialized reviewers (security, quality,
-  test coverage) review the changes from different perspectives in parallel.
-  Pass --review-only to skip Phase 1 and review existing changes
-  (after manual or Codex implementation).
+  Run an approved plan as an Agent Team, then give the finished change one
+  completion review. Phase 1 IMPLEMENT splits the work by file ownership
+  (checked before spawning and reconciled against git with check_ownership.py)
+  and runs the quality gates once on the integrated tree. Phase 2 REVIEW reviews
+  the integrated change along the dimensions it warrants (security, quality,
+  test coverage) and reports prioritized findings. Use after /feature or /plan
+  approval; pass --review-only to review an existing change (manual or Codex
+  implementation). Replaces /team-implement and /team-review.
 metadata:
-  short-description: Parallel implementation + parallel review with Agent Teams
+  short-description: Ownership-split team implementation + one completion review
 ---
 
 # Team Execute
 
-**Parallel implementation followed by parallel review, both via Agent Teams. Executes the plan approved in `/feature`.**
-
-> Preflight: ensure codex CLI is current (see codex-system skill).
+Runs the plan the user approved in `/feature` or `/plan` with an Agent Team, then
+reviews the finished change once. Every teammate is an independent Claude
+instance that re-reads its context and spends a full session of tokens, so the
+team is sized to how the work actually splits by file ownership. A team of one
+is fine.
 
 ## Arguments
 
-- (no arguments) — run Phase 1 IMPLEMENT, then Phase 2 REVIEW.
-- `--review-only` — skip Phase 1 and go straight to Phase 2 REVIEW. Use after
-  manual implementation or a Codex direct/MODERATE implementation from `/feature`.
+- (no arguments) — Phase 1 IMPLEMENT, then Phase 2 REVIEW.
+- `--review-only` — Phase 2 only, for a change implemented manually or by Codex
+  (the `/feature` direct/MODERATE path).
 
 ## Prerequisites
 
-- Phase 1: `/feature` **or `/plan`** is complete and the plan has been approved
-  by the user;
-  architecture is documented in `.claude/docs/DESIGN.md`; task list has been created.
-- Phase 2 (or `--review-only`): implementation is complete. "All tests pass" is
-  **not** taken on trust here: Step 2-1 runs `verify.sh` and collects diff
-  evidence before any reviewer is spawned. On the `--review-only` path the
-  implementer was an external agent, which is exactly when the Guardrails in
-  `.claude/rules/cli-contract.md` apply.
+- Phase 1: `/feature` or `/plan` is complete and the user has approved the plan;
+  the architecture is in `.claude/docs/DESIGN.md` and a task list exists.
+- Phase 2: implementation is complete. "All tests pass" is not taken on trust:
+  Step 2-1 runs `verify.sh` and collects diff evidence before anyone reviews.
+  On `--review-only` the implementer worked outside this skill, which is when
+  the Guardrails in `.claude/rules/cli-contract.md` apply.
 
 ### Inputs
 
-Read these before designing the team so execution stays aligned with the plan
-produced by `/feature` or `/plan`:
+Read these before planning the team, so execution follows the plan:
 
 - **`.claude/STATE.md`** — current project context and decisions
-- **`.claude/docs/DESIGN.md`** — architecture and design decisions from the Architect
-- **`.claude/docs/research/`** — Researcher findings and library constraints
+- **`.claude/docs/DESIGN.md`** — architecture and design decisions
+- **`.claude/docs/research/`** — research findings and library constraints
 - **`PROGRESS.md`** (repo root) — rolling summary of recent sessions and next actions
 - **`.claude/docs/plans/{slug}.md`** — the approved implementation plan, when the
   plan came from `/plan` (validated there with `validate_doc.py --contract
   plan-doc`; `/plan` hands over the slug as `Next: /team-execute with slug {slug}`)
 
-Use the **same `slug` `/feature` or `/plan` resolved** so work logs
+Reuse the `slug` that `/feature` or `/plan` resolved, so work logs
 (`.claude/logs/agent-teams/{team-name}/`) and research/design files line up
 across phases. Step 1-1 resolves the workspace for a full run; Step 2-1
 re-resolves it for a `--review-only` entry.
 
 ## Workflow
 
+The order matters where a step guards the next one: ownership is checked before
+anyone edits, and the tree is verified before anyone reviews it.
+
 ```
 Phase 1: IMPLEMENT                        (skipped with --review-only)
-  Step 1-1: Analyze Plan & Design Team (check_ownership.py --mode preflight)
-  Step 1-2: Spawn Agent Team (implementers per module + tester)
-  Step 1-3: Monitor & Coordinate
-  Step 1-4: Integration & Verification (validate_doc.py, verify.sh,
-            check_ownership.py --mode reconcile)
+  Step 1-1: Plan the Team (workspace.py, check_ownership.py --mode preflight)
+  Step 1-2: Spawn the Team
+  Step 1-3: Coordinate
+  Step 1-4: Integrate & Verify (validate_doc.py, check_ownership.py --mode
+            reconcile, verify.sh)
     ↓
 Phase 2: REVIEW
-  Step 2-1: Verify & Gather Diff (verify.sh, gather_diff.py)
-  Step 2-2: Spawn Review Team (security / quality / test reviewers)
+  Step 2-1: Verify & Gather Diff (verify.sh, verify_delegation.py, gather_diff.py)
+  Step 2-2: Choose Review Dimensions & Review
   Step 2-3: Synthesize Findings
   Step 2-4: Report to User
 ```
@@ -75,14 +77,9 @@ Phase 2: REVIEW
 
 # Phase 1: IMPLEMENT
 
-## Step 1-1: Analyze Plan & Design Team
-
-**Identify parallelizable workstreams from the task list.**
+## Step 1-1: Plan the Team
 
 ### Resolve the Workspace
-
-Resolve this run's paths once, reusing the same `slug` `/feature` or `/plan`
-resolved:
 
 ```bash
 python3 .claude/skills/_shared/workspace.py \
@@ -91,52 +88,35 @@ python3 .claude/skills/_shared/workspace.py \
 
 The JSON carries `team_name` and `paths` (`review_security`, `review_quality`,
 `review_tests`, `diff_file`, `team_dir`). Adding `--teammate NAME` returns a
-`work_log` path inside `team_dir` for that teammate. Every `{team-name}` /
-output path below MUST come from this JSON verbatim, never be re-derived by
-hand.
+`work_log` path inside `team_dir` for that teammate. Take every `{team-name}`
+and output path below verbatim from this JSON; never re-derive one by hand,
+because the validators, `/checkpointing`, and later phases find the files by
+exactly these slug-keyed paths.
 
-### Team Design Principles
+### Size the Team
 
-1. **File ownership separation**: Each Teammate owns a different set of files
-2. **Respect dependencies**: Dependent tasks go to the same Teammate or execute in dependency order
-3. **Appropriate granularity**: Target 5-6 tasks per Teammate
+Give each owner a set of files nobody else edits, and keep dependent work with
+one owner or sequence it. Divide by the context each part needs — a module with
+its tests, one feature across its layers — not by a fixed roster of roles.
 
-### Common Team Patterns
+Parallel teammates pay when the plan has parts with disjoint files and
+interfaces the plan already fixes, and each part is large enough to repay a
+teammate reading its context from scratch. Use fewer owners, down to the lead
+alone, when parts share files or a still-moving interface, when the change is
+small, or when coordination messages would outnumber the edits. Tests usually
+belong to the owner of the code they exercise; a separate test owner pays when
+the test work is large and written against an interface the plan fixes.
 
-**Pattern A: Module-Based (Recommended)**
-```
-Teammate 1: Module A (models, core logic)
-Teammate 2: Module B (API, endpoints)
-Teammate 3: Tests (unit + integration)
-```
+The lead may take a workstream itself; it still owns integration and the gates.
 
-**Pattern B: Layer-Based**
-```
-Teammate 1: Data layer (models, DB)
-Teammate 2: Business logic (services)
-Teammate 3: Interface layer (API/CLI)
-```
+### Ownership Preflight (before spawning)
 
-**Pattern C: Feature-Based**
-```
-Teammate 1: Feature X (all layers)
-Teammate 2: Feature Y (all layers)
-Teammate 3: Shared infrastructure
-```
-
-### Anti-patterns
-
-- Two Teammates editing the same file → overwrite risk
-- Too many tasks per Teammate → risk of prolonged idle time
-- Overly complex dependencies → coordination costs outweigh benefits
-
-### Ownership Preflight (mandatory before spawning)
-
-Which decomposition fits this plan is judgment and stays above. Whether the
-resulting ownership sets **overlap** has exactly one correct answer, so it is
-checked, not asserted. Write the map the teammates will actually receive to
+How to split the plan is judgment. Whether the resulting ownership sets
+**overlap** has exactly one correct answer, so it is checked, not asserted.
+Write the map the owners will actually receive to
 `.claude/logs/ownership-{team_name}.json` (gitignored, so it is not itself a
-change to reconcile later):
+change to reconcile later). Write it for a single owner too: Step 1-4 reconciles
+against it.
 
 ```json
 {
@@ -162,13 +142,13 @@ Exit codes: `0` disjoint · `1` bad arguments or a malformed assignment ·
 `2` overlap. On `2`, `overlaps[]` names the exact path and the owners claiming
 it — reassign before spawning. `patterns_matching_nothing` and `warnings` list
 globs that match no existing file; confirm each is a file the plan creates
-rather than a typo. Feed the same JSON into the per-teammate `Your file
-ownership` block in Step 1-2 so the map that was checked is the map that was
+rather than a typo. Feed the same JSON into each teammate's `Your file
+ownership` block in Step 1-2, so the map that was checked is the map that was
 handed out.
 
 ### Model Routing
 
-- Use `general-purpose-sonnet` for implementers and the tester by default.
+- Use `general-purpose-sonnet` for implementers and test owners by default.
 - Assign `general-purpose-opus` before spawning when a workstream has ambiguous
   architecture, broad cross-system invariants, subtle security/concurrency/data
   integrity/performance risk, or a history of failed implementation attempts.
@@ -179,146 +159,94 @@ handed out.
 
 ---
 
-## Step 1-2: Spawn Agent Team
-
-**Launch the team based on the plan.**
+## Step 1-2: Spawn the Team
 
 ```
 Create an agent team for implementing: {feature}
 
-Each teammate receives:
-- Project Brief from AGENTS.md
-- Architecture from .claude/docs/DESIGN.md
-- Library constraints from .claude/docs/libraries/
-- Their specific task assignments
+Spawn one teammate per owner in the preflighted assignment.
+Agent: `general-purpose-sonnet` by default; `general-purpose-opus` only when the
+Model Routing criteria above are met.
 
-Spawn teammates:
+Prompt: "You are {teammate-name}, implementing {workstream} for: {feature}.
 
-1. **Implementer-{module}** for each module/workstream
-   Agent: `general-purpose-sonnet` by default; `general-purpose-opus` only when the
-   Model Routing criteria above are already met.
+Context: AGENTS.md, .claude/docs/DESIGN.md, .claude/docs/libraries/
+{and the plan file, when there is one}.
 
-   Prompt: "You are implementing {module} for project: {feature}.
+Your assigned tasks:
+{task list for this teammate}
 
-   Read these files for context:
-   - AGENTS.md (project context)
-   - .claude/docs/DESIGN.md (architecture)
-   - .claude/docs/libraries/ (library constraints)
+Your file ownership:
+{the owners entry for this teammate from the preflighted assignment JSON}
 
-   Your assigned tasks:
-   {task list for this teammate}
+- Edit only files in your ownership set. Step 1-4 reconciles it against git,
+  so an edit outside it surfaces as unowned. If you need a change in someone
+  else's files or a shared interface, message that owner.
+- Mark each task completed in the task list when it is done.
+- Before reporting your work complete, run
+  bash .claude/skills/_shared/verify.sh and quote `overall`; exit 2 means a
+  gate failed or no gate ran. Nothing runs it for you.
+- If you own tests: report the measured coverage of the code you changed, never
+  an estimate, and meet the project's threshold if it sets one. If the project
+  has no coverage tooling configured, say so instead of reporting a number.
+- If the work reveals an Opus escalation condition, stop and report the evidence.
 
-   Your file ownership:
-   {the owners entry for this teammate from the preflighted assignment JSON}
-
-   Rules:
-   - ONLY edit files in your ownership set — it is reconciled against git in
-     Step 1-4, so an edit outside it will surface as unowned
-   - Follow existing codebase patterns
-   - Write type hints on all functions
-   - Run ruff check after each file change
-   - Before reporting a task complete, run
-     bash .claude/skills/_shared/verify.sh and quote overall; exit 2 means a
-     gate failed or no gate ran. No hook does this for you.
-   - Communicate with other teammates if you need interface changes
-   - If the task reveals an Opus escalation condition, stop and report the evidence
-
-   When done with each task, mark it completed in the task list.
-
-   IMPORTANT — Work Log:
-   When ALL your assigned tasks are complete, write your work log to
-   {paths.work_log} — resolve it with
-   python3 .claude/skills/_shared/workspace.py --skill team-execute
-     --slug {slug} --teammate {your-teammate-name}
-   and use the returned path verbatim — per the shared
-   format: .claude/skills/_shared/work-log-format.md
-   Role-specific sections (between Tasks Completed and Communication):
-   ## Files Modified
-   - `{file path}`: {what was changed and why}
-   ## Key Decisions
-   - {decision made during implementation and rationale}
-   "
-
-2. **Tester** (optional but recommended)
-   Agent: `general-purpose-sonnet` by default.
-
-   Prompt: "You are the Tester for project: {feature}.
-
-   Read:
-   - AGENTS.md, .claude/docs/DESIGN.md
-   - Existing test patterns in tests/
-
-   Your tasks:
-   - Write tests for each module as implementers complete them
-   - Follow TDD where possible (write test stubs first)
-   - Run uv run pytest after each test file
-   - Report failing tests to the relevant implementer
-
-   Test coverage target: 80%+ measured, never estimated. If the project has no
-   coverage tooling configured, say so instead of reporting a number.
-
-   IMPORTANT — Work Log:
-   When ALL your assigned tasks are complete, write your work log to
-   {paths.work_log} — resolve it with
-   python3 .claude/skills/_shared/workspace.py --skill team-execute
-     --slug {slug} --teammate {your-teammate-name}
-   and use the returned path verbatim — per the shared
-   format: .claude/skills/_shared/work-log-format.md
-   Role-specific sections (between Tasks Completed and Communication):
-   ## Files Modified
-   - `{file path}`: {what was changed and why}
-   ## Key Decisions
-   - {decision made during implementation and rationale}
-   "
-
-Use delegate mode (Shift+Tab) to prevent Lead from implementing directly.
-Wait for all teammates to complete their tasks.
+{Work log block — implementer variant}"
 ```
 
+**Work log block.** Every teammate, reviewers included, ends with a work log:
+`validate_doc.py` (Step 1-4, Step 2-3) checks its headings and `/checkpointing`
+embeds it. Append this to each prompt:
+
+```
+Work log: when all your assigned tasks are complete, write your work log to
+{paths.work_log} — resolve it with
+python3 .claude/skills/_shared/workspace.py --skill team-execute
+  --slug {slug} --teammate {your-teammate-name}
+and use the returned path verbatim — per the shared
+format: .claude/skills/_shared/work-log-format.md
+{role-specific sections, below}
+```
+
+Role-specific sections:
+
+- **Implementer and test owner** (between Tasks Completed and Communication):
+  ```
+  ## Files Modified
+  - `{file path}`: {what was changed and why}
+  ## Key Decisions
+  - {decision made during implementation and rationale}
+  ```
+- **Reviewer** (Step 2-2): the reviewer variant — `## Review Scope` +
+  `## Findings` instead of `## Tasks Completed`. Extra sections per dimension
+  are listed in Step 2-2.
+
 ---
 
-## Step 1-3: Monitor & Coordinate
+## Step 1-3: Coordinate
 
-**Lead focuses on monitoring and integration, not implementing.**
+Act when one of these conditions shows up in the task list or a teammate's
+messages:
 
-### Monitoring Checklist
-
-- [ ] Check task list progress (Ctrl+T)
-- [ ] Review each Teammate's output (Shift+Up/Down)
-- [ ] Verify no file conflicts — `check_ownership.py --mode reconcile` (below)
-      rather than by eye
-- [ ] Run `bash .claude/skills/_shared/verify.sh` yourself at least once
-      mid-run; do not wait for Step 1-4 to discover a broken tree
-- [ ] Check if any Teammate is stuck
-
-### Intervention Triggers
-
-| Situation | Response |
+| Condition | Response |
 |-----------|----------|
-| Teammate not making progress for a long time | Send a message to check, re-instruct if needed |
-| File conflict detected | Reassign file ownership |
-| Tests keep failing | Send message to the relevant Implementer |
-| Sonnet exposes ambiguous or high-risk complexity | Stop that workstream and reassign it to `general-purpose-opus` with the evidence collected so far |
-| Unexpected technical issue | Consult Codex via `general-purpose-opus` |
+| A teammate has made no task progress and sent no message for a long stretch | Message it; re-scope or re-instruct if it is blocked |
+| A teammate needs to edit a file it does not own | Reassign ownership in the assignment JSON, re-run the preflight, and tell both owners |
+| A teammate's tests fail in code another teammate owns | Route the failure to that owner instead of letting it edit across the boundary |
+| A Sonnet teammate exposes ambiguous or high-risk complexity | Stop that workstream and reassign it to `general-purpose-opus` with the evidence collected so far |
+| A failure whose root cause the team cannot establish from the evidence in hand | `codex-debugger`, or Codex through `general-purpose-opus` for a design question |
 
-### Quality Gates — who actually runs them
-
-**No hook runs a quality gate.** The configured hooks are a `TeammateIdle`
-work-log reminder and a `TaskCompleted` CLI-call logger; neither executes ruff,
-pytest or ty. Treat the gates as entirely agent-driven:
-
-- Each teammate runs `bash .claude/skills/_shared/verify.sh` itself before
-  reporting a task complete, and quotes `overall` in its report.
-- The lead re-runs it in Step 1-4 and does not accept a teammate's self-report
-  in its place (`.claude/rules/cli-contract.md` Guardrails).
-- Gate failure is exit `2`, so a `verify.sh` call whose exit code was never
-  checked is an unverified task.
+Nothing runs the quality gates automatically. Each teammate runs `verify.sh`
+before reporting its work complete; the lead runs it once on the integrated
+tree in Step 1-4 and does not accept a teammate's self-report in its place
+(`.claude/rules/cli-contract.md` Guardrails). Gate failure is exit `2`, so a
+`verify.sh` call whose exit code was never checked is an unverified task.
 
 ---
 
-## Step 1-4: Integration & Verification
+## Step 1-4: Integrate & Verify
 
-**After all tasks are complete, validate work logs and run integration verification.**
+Run these on the integrated result once all tasks are complete.
 
 ### Work Log Validation
 
@@ -340,7 +268,7 @@ directory does not exist · `2` a required section is missing **or** the file
 count differs from `--expect-files` (`error: "expected N files, found M"`).
 On `2`, inspect `results` for the failing file and `error` for a shortfall, and
 have that teammate fix its log before proceeding. Use `{paths.team_dir}` from
-Step 1-1 — do not re-derive the path by hand.
+Step 1-1.
 
 ### Ownership Reconcile
 
@@ -362,8 +290,6 @@ nothing — a workstream that silently did not run.
 
 ### Quality Gates
 
-Run the quality gates:
-
 ```bash
 bash .claude/skills/_shared/verify.sh
 ```
@@ -377,10 +303,10 @@ with its exit code in the report below. Only then re-run with
 
 ### Integration Report
 
-Quote the `tools` object from the `verify.sh` JSON verbatim. Do not re-type gate
-statuses: the payload distinguishes `pass` / `fail` / `skipped`, and a
-hand-written `PASS` erases the difference between a gate that passed and a gate
-that never ran.
+Quote the `tools` object from the `verify.sh` JSON verbatim rather than
+re-typing gate statuses: the payload distinguishes `pass` / `fail` / `skipped`,
+and a hand-written `PASS` erases the difference between a gate that passed and
+a gate that never ran.
 
 ```markdown
 ## Implementation Complete: {feature}
@@ -413,36 +339,35 @@ Then continue to Phase 2.
 
 # Phase 2: REVIEW
 
-**Parallel review from multiple perspectives. Entry point when `--review-only` is passed.**
-
-Read the Inputs listed above (DESIGN.md, PROGRESS.md) so the review is grounded
-in the original intent, not just the raw diff. Carry the same `{feature}` name
-forward so the review references the matching design and work-log files.
+One review of the finished, integrated change — the entry point for
+`--review-only`. It replaces per-step checking during implementation: the
+deterministic gates already ran, so this review spends judgment only where the
+change carries risk. Read the Inputs above (DESIGN.md, PROGRESS.md, the plan) so
+the review is grounded in the original intent, not just the raw diff, and carry
+the same `{feature}` name forward so it matches the design and work-log files.
 
 ## Step 2-1: Verify & Gather Diff
 
-**Confirm the tree is green, then identify the scope of changes to review.**
-
-If Phase 1 already ran, Step 1-1 resolved the workspace already — repeat the
-identical call here (idempotent) when entering directly via `--review-only`:
+On a `--review-only` entry, resolve the workspace with the same call as Step
+1-1 (it is idempotent):
 
 ```bash
 python3 .claude/skills/_shared/workspace.py \
   --skill team-execute --slug {slug} --create
 ```
 
-### 1. Run the gates before spending three reviewers on a red tree
+### 1. Run the gates before reviewing
 
 ```bash
 bash .claude/skills/_shared/verify.sh
 ```
 
 Exit `0` pass · `1` bad arguments · **`2` a gate failed or no gate ran** ·
-`3` write failure. On `2` do **not** spawn reviewers: report `overall`, the
+`3` write failure. On `2`, do not start the review: report `overall`, the
 failing tools and `log_file` to the user and stop, unless the user explicitly
-chooses to review a red tree. This is the only executable check on the
-`--review-only` path, where the implementer was a Codex run or a human and
-"all tests pass" is otherwise an unverified claim.
+chooses to review a red tree. On the `--review-only` path this is the only
+executable check — the implementer was a Codex run or a human, and "all tests
+pass" is otherwise an unverified claim.
 
 ### 2. Collect the Guardrail evidence for a delegated implementation
 
@@ -454,8 +379,8 @@ python3 .claude/skills/_shared/verify_delegation.py --base main
 
 It reports `deletions`, `placeholders`, `weakened_tests` and
 `out_of_scope_files`, and its `verdict` is always `needs-review` — it collects
-evidence, it never accepts a delegated change on your behalf. Hand the findings
-to the reviewers as known risk areas.
+evidence, it never accepts a delegated change on your behalf. Pass the findings
+to the review as known risk areas.
 
 ### 3. Gather the diff
 
@@ -464,24 +389,23 @@ python3 .claude/skills/_shared/gather_diff.py --base main --out {paths.diff_file
 ```
 
 Always pass `--out {paths.diff_file}`. The script's own default is a single
-fixed path, so two reviews running at once would overwrite each other's patch —
-the resolved `diff_file` is slug-keyed and cannot collide.
+fixed path, so two reviews running at once would overwrite each other's patch;
+the resolved `diff_file` (`.claude/logs/review-diff-{slug}.patch`) is
+slug-keyed and cannot collide.
 
-Uncommitted work is **in scope by default**: Phase 1 never commits, and the
-predecessor of this script compared committed history only — with the teammates'
-edits still in the working tree it reported `changed_files: []` and exit 0, and
-the three reviewers below then reviewed nothing and reported a clean review.
+Uncommitted work is **in scope by default** because Phase 1 never commits. A
+committed-only diff of a team's work reports `changed_files: []` and exit 0,
+and a review of that scope passes on nothing.
 
-It writes the full patch to the resolved `diff_file`
-(`.claude/logs/review-diff-{slug}.patch`, kept out of context) and prints one
+It writes the full patch to `diff_file` (kept out of context) and prints one
 JSON object:
 
 - `changed_files[]` — the review scope: committed, staged, unstaged and
   untracked, deduplicated. `committed_files[]`, `worktree_files[]` and
   `untracked_files[]` break it down; `diffstat` and `commits[]` summarise it.
 - `scope_empty` — **gate on this.** `true` means nothing changed relative to
-  `--base`; do not spawn reviewers.
-- `diff_file`, `patch_bytes` — the full patch for reviewers to read as needed.
+  `--base`; there is nothing to review.
+- `diff_file`, `patch_bytes` — the full patch, to read as needed.
 - `ruff` — `{status, reason?, exit_code?, issues?, files_linted?, scope}` over
   the changed `.py` files only. `status` is `pass` / `fail` / `skipped` /
   `error`, following `verify.sh`: an absent linter is `skipped`, never a lint
@@ -499,207 +423,147 @@ outside the project root · `2` not a git repository, base ref not found, or
 `--base`/`--out` override the defaults (`main`, and a single fixed patch path
 that this skill always overrides with the slug-keyed `diff_file`).
 
-Pass the `changed_files` list and `diff_file` path to the reviewers in Step 2-2.
-
 ---
 
-## Step 2-2: Spawn Review Team
+## Step 2-2: Choose Review Dimensions & Review
 
-**Launch reviewers with specialized perspectives in parallel.**
+Start only when Step 2-1's `verify.sh` did not exit `2` (or the user overrode
+it) and `gather_diff.py` reported `scope_empty: false`. A review of an empty
+`changed_files` list is a clean review of nothing.
 
-Entry condition, checked before spending three agents: Step 2-1's `verify.sh`
-did not exit `2` (or the user overrode it), and `gather_diff.py` reported
-`scope_empty: false`. Reviewers spawned against an empty `changed_files` list
-produce a clean review of nothing.
+### Which dimensions
 
-Reviewers use `general-purpose-sonnet` by default. Use `general-purpose-opus` for a
-review whose dominant risk is subtle security, concurrency, data integrity,
-performance, or cross-system behavior; Quality Reviewer may also consult Codex as
-specified below.
+Review the dimensions the change warrants, not all of them by default:
 
-```
-Create an agent team to review implementation of: {feature}
+| Dimension | Review it when the change… | Report key | Focus |
+|-----------|----------------------------|------------|-------|
+| Security | touches authentication or authorization, external input handling, secrets or credentials, permissions, crypto, or builds SQL / shell / HTML from data | `review_security` | Hardcoded secrets, injection, input validation gaps, authn/authz, sensitive data in logs or errors, dependency risk. Reference: `.claude/rules/security.md`. Severity Critical / High / Medium / Low |
+| Quality | adds or reshapes non-trivial logic, a module boundary, or a public interface | `review_quality` | `.claude/rules/coding-principles.md`, library constraints (`.claude/docs/libraries/`), naming, structure, duplicated or dead code. Severity High / Medium / Low |
+| Test coverage | changes behaviour: new or modified code paths, a fixed bug | `review_tests` | Untested happy paths, error cases, boundaries; weakened or order-dependent tests; unmocked external dependencies. Reference: `.claude/rules/testing.md`. Priority High / Medium / Low |
 
-The following files were changed:
-{changed files list}
+When the dominant risk is concurrency, data integrity, or performance, add it to
+the focus of the closest dimension (usually Quality). Record which dimensions
+you did not review and why; Step 2-4 reports it.
 
-Spawn reviewers:
+### Who reviews
 
-1. **Security Reviewer**
-   Prompt: "You are a Security Reviewer for: {feature}.
+The lead reviews a small change itself — a few files it has already read, one
+dominant risk — along the chosen dimensions, and reports in Step 2-4 without
+spawning anyone. Separate reviewers pay when the diff is too large for one
+careful read, or when a risky dimension (security on an auth change) deserves a
+reviewer that neither planned nor wrote the code. Reviewers report to the lead
+and rarely need to talk to each other, so subagents serve as well as an Agent
+Team.
 
-   Review all changed files for security vulnerabilities:
-   - Hardcoded secrets or credentials
-   - SQL injection, XSS, command injection
-   - Input validation gaps
-   - Authentication/authorization issues
-   - Sensitive data exposure in logs/errors
-   - Dependency vulnerabilities
+Reviewers use `general-purpose-sonnet` by default; use `general-purpose-opus`
+for a review whose dominant risk is subtle security, concurrency, data
+integrity, performance, or cross-system behaviour.
 
-   Changed files: {list}
-
-   Reference: .claude/rules/security.md
-
-   For each finding:
-   - Severity: Critical / High / Medium / Low
-   - File and line number
-   - Description of the issue
-   - Recommended fix
-
-   Save report to .claude/docs/research/review-security-{slug}.md
-
-   IMPORTANT — Work Log:
-   When your review is complete, write your work log to
-   {paths.work_log} — resolve it with
-   python3 .claude/skills/_shared/workspace.py --skill team-execute
-     --slug {slug} --teammate security-reviewer
-   and use the returned path verbatim — per the shared
-   format: .claude/skills/_shared/work-log-format.md (reviewer variant:
-   Review Scope + Findings instead of Tasks Completed).
-   "
-
-2. **Quality Reviewer**
-   Prompt: "You are a Quality Reviewer for: {feature}.
-
-   Review all changed files for code quality:
-   - Adherence to coding principles (.claude/rules/coding-principles.md)
-   - Single responsibility violations
-   - Deep nesting (should use early return)
-   - Missing type hints
-   - Magic numbers
-   - Naming clarity
-   - Function length (target < 20 lines)
-   - Library constraint violations (.claude/docs/libraries/)
-
-   Use Codex CLI for deep analysis of complex logic. Write the question to
-   .claude/logs/codex/prompt-quality-review.md, then:
-   python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-quality-review.md --label quality-review --sandbox read-only
-   Read the answer from the JSON output's response_file. Exit codes: 0 ok
-   (read response_file); 1 bad args; 2 codex CLI missing; 3 codex failed or
-   timed out (inspect error/stderr_file).
-
-   Changed files: {list}
-
-   For each finding:
-   - Severity: High / Medium / Low
-   - File and line number
-   - Current code
-   - Suggested improvement
-
-   Save report to .claude/docs/research/review-quality-{slug}.md
-
-   IMPORTANT — Work Log:
-   When your review is complete, write your work log to
-   {paths.work_log} — resolve it with
-   python3 .claude/skills/_shared/workspace.py --skill team-execute
-     --slug {slug} --teammate quality-reviewer
-   and use the returned path verbatim — per the shared
-   format: .claude/skills/_shared/work-log-format.md (reviewer variant:
-   Review Scope + Findings instead of Tasks Completed).
-   Extra role-specific section after Findings:
-   ## Codex Consultations
-   - {question asked to Codex}: {key insight from response}
-   "
-
-3. **Test Reviewer**
-   Prompt: "You are a Test Reviewer for: {feature}.
-
-   Review test coverage and quality:
-   - Coverage: use `coverage.percent` from Step 2-1's gather_diff.py JSON. If
-     `coverage` is null, or `stale_vs_scope` is true, the number does not
-     describe this change: produce a fresh report with the pytest coverage
-     command from .claude/rules/testing.md (quality-gate commands:
-     .claude/rules/dev-environment.md), or report "coverage not measured".
-     Never estimate a percentage.
-   - Check: Are all happy paths tested?
-   - Check: Are error cases covered?
-   - Check: Are boundary values tested?
-   - Check: Are edge cases handled?
-   - Check: Are external deps properly mocked?
-   - Check: Do tests follow AAA pattern?
-   - Check: Are tests independent (no order dependency)?
-
-   Reference: .claude/rules/testing.md
-
-   For each gap:
-   - File/function missing coverage
-   - What test cases are needed
-   - Priority: High / Medium / Low
-
-   Save report to .claude/docs/research/review-tests-{slug}.md
-
-   IMPORTANT — Work Log:
-   When your review is complete, write your work log to
-   {paths.work_log} — resolve it with
-   python3 .claude/skills/_shared/workspace.py --skill team-execute
-     --slug {slug} --teammate test-reviewer
-   and use the returned path verbatim — per the shared
-   format: .claude/skills/_shared/work-log-format.md (reviewer variant:
-   Review Scope + Findings instead of Tasks Completed).
-   Role-specific notes: in Review Scope report Coverage: {percentage};
-   Findings use [{priority}] {file/function}: {missing test case description}.
-   Extra role-specific section after Findings:
-   ## Test Execution Results
-   - Total: {N} tests, Passed: {N}, Failed: {N}
-   - Coverage: {percentage}
-   "
-
-Wait for all reviewers to complete.
-```
-
-### Optional: Competing Hypotheses (for debugging)
-
-For bug investigation, add adversarial reviewers:
+One reviewer per chosen dimension:
 
 ```
-Spawn 3-5 teammates with different hypotheses about the bug.
-Have them actively try to disprove each other's theories.
+Prompt: "You are the {Dimension} Reviewer for: {feature}.
+
+Changed files: {changed_files from Step 2-1}
+Full patch: {paths.diff_file}
+Intent: .claude/docs/DESIGN.md {and the plan file, when there is one}
+Known risk areas: {verify_delegation.py findings, on --review-only}
+
+Focus: {the dimension's focus from the table above}
+
+For each finding give the severity or priority, file and line, the issue, and
+a recommended fix. Report only what you can point to in the diff; write
+'no findings' when there are none.
+
+Save the report to {paths.<report key>}, verbatim from the workspace JSON.
+
+{Work log block — reviewer variant, teammate name {dimension}-reviewer,
+ plus the extra sections listed for this dimension}"
 ```
+
+Dimension-specific additions:
+
+- **Security** — teammate name `security-reviewer`; `{paths.review_security}`
+  resolves to `.claude/docs/research/review-security-{slug}.md`.
+- **Quality** — teammate name `quality-reviewer`; `{paths.review_quality}`
+  resolves to `.claude/docs/research/review-quality-{slug}.md`. For complex
+  logic the reviewer may ask Codex for an independent read. Write the question to
+  `.claude/logs/codex/prompt-quality-review.md`, then:
+  ```bash
+  python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-quality-review.md --label quality-review --sandbox read-only
+  ```
+  Read the answer from the JSON output's `response_file`. Exit codes: `0` ok
+  (read `response_file`); `1` bad args; `2` codex CLI missing; `3` codex failed
+  or timed out (inspect `error`/`stderr_file`). When Codex was consulted, add
+  after Findings:
+  ```
+  ## Codex Consultations
+  - {question asked to Codex}: {key insight from response}
+  ```
+- **Test coverage** — teammate name `test-reviewer`; `{paths.review_tests}`
+  resolves to `.claude/docs/research/review-tests-{slug}.md`. Coverage comes
+  from `coverage.percent` in Step 2-1's `gather_diff.py` JSON. If `coverage` is
+  null or `stale_vs_scope` is true, that number does not describe this change:
+  produce a fresh report with the pytest coverage command from
+  `.claude/rules/testing.md` (quality-gate commands:
+  `.claude/rules/dev-environment.md`), or report "coverage not measured".
+  Never estimate a percentage. In Review Scope report `Coverage: {percentage}`;
+  Findings use `[{priority}] {file/function}: {missing test case description}`.
+  Add after Findings:
+  ```
+  ## Test Execution Results
+  - Total: {N} tests, Passed: {N}, Failed: {N}
+  - Coverage: {percentage}
+  ```
+
+### Competing hypotheses (debugging)
+
+For a bug investigation rather than a change review, spawn 3-5 teammates with
+different hypotheses about the cause and have them try to disprove each other's
+theories; independent investigators avoid anchoring on the first plausible
+explanation.
 
 ---
 
 ## Step 2-3: Synthesize Findings
 
-**Validate reviewer work logs, then integrate results and assign priorities.**
+Skip the two checks below when the lead reviewed alone and wrote no report files.
 
 ### Reviewer Work Log Validation
-
-Validate every reviewer's work log in the team directory with a single call.
-`{N}` is the number of reviewers you dispatched (3 for the standard team, plus
-any Phase 1 logs still in the directory — count what should be there):
 
 ```bash
 python3 .claude/skills/_shared/validate_doc.py --contract work-log \
   --dir {paths.team_dir} --expect-files {N}
 ```
 
-Exit `0` all valid · `1` bad arguments or missing directory · `2` a required
-section is missing or the count differs from `--expect-files`. On `2`, inspect
-`results` and `error`, and ask that reviewer to fix its log before proceeding —
-a reviewer that produced no log has not demonstrably reviewed anything.
+`{N}` is every log that should be in the directory: the reviewers you
+dispatched plus any Phase 1 logs still there. Exit `0` all valid · `1` bad
+arguments or missing directory · `2` a required section is missing or the count
+differs from `--expect-files`. On `2`, inspect `results` and `error`, and ask
+that reviewer to fix its log before proceeding — a reviewer that produced no log
+has not demonstrably reviewed anything.
 
 ### Workspace Artifact Check
 
 ```bash
-python3 .claude/skills/_shared/workspace.py --skill team-execute --slug {slug} --verify
+python3 .claude/skills/_shared/workspace.py --skill team-execute --slug {slug} --verify \
+  --require review_security --require review_tests   # the dimensions you reviewed
 ```
 
-`ok: true` means all three review reports exist and are non-empty — read them
-next. On `ok: false`, check `missing` / `empty` before synthesizing.
-
-### Review Reports
-
-Read review reports:
-- `.claude/docs/research/review-security-{slug}.md`
-- `.claude/docs/research/review-quality-{slug}.md`
-- `.claude/docs/research/review-tests-{slug}.md`
+Pass one `--require` for each dimension you dispatched a reviewer for
+(`review_security`, `review_quality`, `review_tests`); with none, nothing is
+checked. `ok: true` means every required report exists and is non-empty. An
+entry in `missing` or `empty` is a reviewer that did not deliver; resolve it
+before synthesizing.
 
 ### Prioritization
 
+Read the reports for the reviewed dimensions and merge duplicate findings.
+
 | Priority | Criteria | Action |
 |----------|----------|--------|
-| **Critical** | Security vulnerabilities, data loss risk | Must fix before merge |
-| **High** | Bugs, missing critical tests, type errors | Should fix before merge |
+| **Critical** | Security vulnerabilities, data loss risk | Fix before merge |
+| **High** | Bugs, missing tests for changed behaviour, type errors | Fix before merge unless the user accepts the risk |
 | **Medium** | Code quality, naming, patterns | Fix if time allows |
 | **Low** | Style, minor improvements | Track for later |
 
@@ -707,12 +571,11 @@ Read review reports:
 
 ## Step 2-4: Report to User
 
-**Present the integrated review results to the user.**
-
 ```markdown
 ## Review Results: {feature}
 
 ### Summary
+- Dimensions reviewed: {list}; not reviewed: {list and why}
 - Security: {N} findings (Critical: {n}, High: {n}, Medium: {n})
 - Code Quality: {N} findings (High: {n}, Medium: {n}, Low: {n})
 - Test Coverage: {coverage.percent from Step 2-1, or "not measured"}
@@ -739,23 +602,11 @@ Read review reports:
 Shall we proceed with fixes?
 ```
 
+Omit the Summary line of a dimension that was not reviewed. The review reports
+stay in `.claude/docs/research/` for reference during fixes.
+
 ### Cleanup
 
 ```
 Clean up the team
 ```
-
----
-
-## Tips
-
-- **Delegate mode**: Use Shift+Tab to prevent Lead from implementing directly
-- **Task granularity**: 5-6 tasks per Teammate is optimal
-- **File conflict prevention**: Module-level ownership separation is the most important factor — and the one part of team design that is checked rather than trusted (`check_ownership.py`, preflight before spawning and reconcile after)
-- **Separate Tester**: Having a dedicated Tester separate from Implementers enables a TDD-like workflow
-- **Reviewer specialization**: Each reviewer focuses on a different perspective to prevent blind spots
-- **Codex utilization**: Quality Reviewer delegates complex logic analysis to Codex
-- **Model routing**: Sonnet is the default; use Opus only when ambiguity, risk, or failed attempts justify the additional capability
-- **Report persistence**: Save review results in `.claude/docs/research/` for reference during fixes
-- **Competing hypotheses mode**: Adversarial review pattern is effective for bug investigation
-- **Cost awareness**: Each Teammate is an independent Claude instance (high token consumption). 3 reviewers = 3x tokens; for small changes, a subagent-based review is sufficient

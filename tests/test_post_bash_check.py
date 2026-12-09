@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOKS_SOURCE_DIR = REPO_ROOT / ".claude" / "hooks"
 DISPATCHER_NAME = "post-bash-check.py"
@@ -47,51 +49,41 @@ def bash_hook_input(command: str, stdout: str, exit_code: int = 1) -> dict:
     }
 
 
-def test_traceback_output_triggers_debugging_hint(tmp_path: Path) -> None:
-    hooks_dir = build_isolated_hooks_dir(tmp_path)
-    payload = bash_hook_input(
-        command="python3 script.py",
-        stdout=(
-            "Running script...\n"
+@pytest.mark.parametrize(
+    ("command", "stdout"),
+    [
+        (
+            "python3 script.py",
             "Traceback (most recent call last):\n"
             '  File "script.py", line 5, in <module>\n'
-            '    raise ValueError("bad input")\n'
-            "ValueError: bad input\n"
+            "ValueError: bad input\n",
         ),
-    )
-
-    result = run_dispatcher(hooks_dir, payload)
-
-    assert result.returncode == 0, result.stderr
-    output = json.loads(result.stdout)
-    context = output["hookSpecificOutput"]["additionalContext"]
-    assert "[Error Detected]" in context
-    assert "codex-debugger" in context
-
-
-def test_pytest_failure_dedups_generic_error_hint(tmp_path: Path) -> None:
-    """Coordination fix under test: when post-test-analysis already produced
-    a targeted hint, the generic error-to-codex hint must be suppressed."""
-    hooks_dir = build_isolated_hooks_dir(tmp_path)
-    payload = bash_hook_input(
-        command="uv run pytest tests/",
-        stdout=(
+        (
+            "uv run pytest tests/",
             "FAILED tests/test_foo.py::test_bar\n"
             "AssertionError: expected 1 got 2\n"
-            "Traceback (most recent call last):\n"
-            '  File "test_foo.py", line 10, in test_bar\n'
-            "    assert 1 == 2\n"
-            "1 failed, 2 passed\n"
+            "1 failed, 2 passed\n",
         ),
-    )
+        ("diff a.txt b.txt", "1c1\n< alpha\n---\n> beta\n"),
+    ],
+)
+def test_failure_output_produces_no_delegation_hint(
+    tmp_path: Path, command: str, stdout: str
+) -> None:
+    """The dispatcher only logs peer-CLI calls.
+
+    It used to inject "use codex-debugger" / "consult Codex" hints on any
+    output that looked like a failure; those were retired, and a failing
+    command that is not a peer-CLI call must leave the transcript untouched.
+    """
+    hooks_dir = build_isolated_hooks_dir(tmp_path)
+    payload = bash_hook_input(command=command, stdout=stdout)
 
     result = run_dispatcher(hooks_dir, payload)
 
     assert result.returncode == 0, result.stderr
-    output = json.loads(result.stdout)
-    context = output["hookSpecificOutput"]["additionalContext"]
-    assert "[Codex Debug Suggestion]" in context
-    assert "[Error Detected]" not in context
+    assert result.stdout.strip() == ""
+    assert not (hooks_dir.parent / "logs" / "cli-tools.jsonl").exists()
 
 
 def test_codex_exec_command_logs_jsonl_and_confirms(tmp_path: Path) -> None:
@@ -219,90 +211,6 @@ def test_benign_output_produces_no_hint(tmp_path: Path) -> None:
     payload = bash_hook_input(
         command="ls -la",
         stdout="total 42\ndrwxr-xr-x  5 user user 4096 Jan 1 12:00 .\n",
-        exit_code=0,
-    )
-
-    result = run_dispatcher(hooks_dir, payload)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
-
-
-def test_green_pytest_output_produces_no_hint(tmp_path: Path) -> None:
-    """A passing suite must stay silent.
-
-    Regression guard: the bare `ERROR`/`failed`/`Error:` patterns matched the
-    word "error" inside test *names*, so this exact output — 8 passed, 0
-    failed — produced "Test failure with error details (2 issues)".
-    """
-    hooks_dir = build_isolated_hooks_dir(tmp_path)
-    payload = bash_hook_input(
-        command="uv run pytest tests/test_post_bash_check.py -v",
-        stdout=(
-            "tests/test_post_bash_check.py::test_traceback_output_triggers_"
-            "debugging_hint PASSED [ 12%]\n"
-            "tests/test_post_bash_check.py::test_pytest_failure_dedups_generic_"
-            "error_hint PASSED [ 25%]\n"
-            "tests/test_post_bash_check.py::test_benign_output_produces_no_hint "
-            "PASSED [ 87%]\n"
-            "============================== 8 passed in 0.30s "
-            "===============================\n"
-        ),
-        exit_code=0,
-    )
-
-    result = run_dispatcher(hooks_dir, payload)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
-
-
-def test_clean_mypy_output_on_errors_module_produces_no_hint(tmp_path: Path) -> None:
-    """Boundary case: a success message whose only "error" is a file name."""
-    hooks_dir = build_isolated_hooks_dir(tmp_path)
-    payload = bash_hook_input(
-        command="uv run mypy src/errors.py",
-        stdout="Success: no issues found in 1 source file (src/errors.py)\n",
-        exit_code=0,
-    )
-
-    result = run_dispatcher(hooks_dir, payload)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
-
-
-def test_benign_nonzero_exit_produces_no_hint(tmp_path: Path) -> None:
-    """`diff` reporting differences is an answer, not a failure.
-
-    Regression guard for the "command exited with code 1 - likely a silent
-    failure" branch, which fired on every loud non-zero exit. The branch is
-    gone (the real PostToolUse payload carries no exit status at all), and this
-    test keeps any replacement from re-introducing the behaviour.
-    """
-    hooks_dir = build_isolated_hooks_dir(tmp_path)
-    payload = bash_hook_input(
-        command="diff a.txt b.txt",
-        stdout="1c1\n< alpha\n---\n> beta\n",
-        exit_code=1,
-    )
-
-    result = run_dispatcher(hooks_dir, payload)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
-
-
-def test_deprecation_warnings_alone_produce_no_hint(tmp_path: Path) -> None:
-    """A warning is not an error, even when two of them travel together."""
-    hooks_dir = build_isolated_hooks_dir(tmp_path)
-    payload = bash_hook_input(
-        command="uv pip install requests",
-        stdout=(
-            "DEPRECATION: the legacy resolver is deprecated\n"
-            "Could not find a cached wheel, building from source\n"
-            "Successfully installed requests-2.32.3\n"
-        ),
         exit_code=0,
     )
 

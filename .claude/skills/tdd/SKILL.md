@@ -1,47 +1,24 @@
 ---
 name: tdd
-description: Implement features using Test-Driven Development (TDD) with Red-Green-Refactor cycle.
+description: Implement a feature test-first through Red-Green-Refactor cycles, with every Red and Green confirmed by run_tests.py and the finished work checked by verify.sh and an optional coverage threshold. Produces the tests, the implementation, and a report of the cycles and gates. Use when the user asks for TDD or test-first implementation.
 disable-model-invocation: true
 ---
 
 # Test-Driven Development
 
-Implement $ARGUMENTS using Test-Driven Development (TDD).
+Implement $ARGUMENTS test-first.
 
-## TDD Cycle
-
-```
-Repeat: Red → Green → Refactor
-
-1. Red:    Write a failing test
-2. Green:  Write minimal code to pass the test
-3. Refactor: Clean up code (tests still pass)
-```
-
-Which test cases matter, and when to refactor, is judgment. The one thing that
-is *not* judgment is whether a run came out the way you expected: every test run
-in this skill goes through `.claude/skills/_shared/run_tests.py`, which turns
-"confirm failure" / "confirm success" into an exit code.
-
-## Who Does What (delegation-first)
-
-Per `.claude/rules/delegation.md`, the lead does not write the cycles by hand.
-The split is fixed:
-
-| Work | Owner |
-|------|-------|
-| Requirement clarification, test-case list, boundary values | Lead (judgment, Self-Handle List item 5) |
-| Writing the tests and the production code, cycle by cycle | `general-purpose-sonnet` |
-| Cycles with ambiguous design, cross-cutting invariants, or security / concurrency / data-integrity risk | `general-purpose-opus` |
-| A Red that is red for the wrong reason, or a Green that will not go green after one retry | `codex-debugger` |
-| Every `run_tests.py` / `verify.sh` gate and the final report | Lead — verification never delegates |
-
-Only a *single trivial cycle* on a file already open in context stays with the
-lead (Self-Handle List item 2). Two or more cycles, or a module the lead has not
-read, is delegated. Independent modules are delegated **in parallel in one
-message**; they share no test file, so nothing serializes them.
+Which test cases matter, and when to refactor, is judgment. Whether a run came
+out the way you expected is not: every test run in this skill goes through
+`.claude/skills/_shared/run_tests.py`, which turns "confirm failure" /
+"confirm success" into an exit code.
 
 ## The Red/Green Invariant
+
+A case's production code is written only after its Red run exits `0`
+(`observed: failed`). A test that already passes asserts nothing new and cannot
+drive any code, and a test that is red because it does not import is red for
+the wrong reason — production code written against either is untested.
 
 ```bash
 python3 .claude/skills/_shared/run_tests.py \
@@ -50,7 +27,8 @@ python3 .claude/skills/_shared/run_tests.py \
 
 `--expect fail|pass` (required) and `--target PATH` (repeatable, at least one)
 are the whole interface; `--label` names the log file under `.claude/logs/`
-(default `run-tests`), so a later cycle does not overwrite an earlier log.
+(default `run-tests`). Give each run its own label (`red-{n}`, `green-{n}`,
+`refactor-{n}`) so a later cycle does not overwrite an earlier log.
 
 Read `observed` in the JSON — a non-zero exit is **not** all the same red:
 
@@ -78,135 +56,57 @@ The runner is resolved, not hardcoded: `uv run pytest` when `uv` and a
 `python -m pytest` (probed for importability first). `--runner` pins one
 explicitly. If none is available the result is exit `3`, never a silent pass.
 
-## Implementation Steps
+## Cycles
 
-### Phase 1: Test Design
+1. **List the test cases** — inputs, outputs, boundaries, error cases. Record
+   them with TodoWrite (one todo per case) so the remaining cases survive a
+   context reset instead of living only in this conversation. Which cases and
+   boundary values matter is domain reasoning; no script decides it.
+2. **For each case:**
+   - **Red** — write the test, then run
+     `run_tests.py --target tests/test_{module}.py --expect fail --label red-{n}`.
+     Go on only on exit `0`. On exit `2` read `observed` (table above); on
+     `1`/`3` read `error` and `log_file`.
+   - **Green** — write the least code that passes, then run
+     `run_tests.py --target tests/test_{module}.py --expect pass --label green-{n}`.
+     Exit `2` with `observed: failed` means the implementation is not there
+     yet — read `failed_tests`.
+   - **Refactor** — when it improves the code, refactor and confirm with
+     `run_tests.py --target tests/test_{module}.py --expect pass --label refactor-{n}`.
 
-1. **Confirm Requirements**
-   - What is the input
-   - What is the output
-   - What are the edge cases
+Do not modify, skip, or weaken an existing test to reach Green. Where the
+production code belongs follows the project's existing layout — a design
+decision, not a derived path.
 
-2. **List Test Cases** — record them with TodoWrite (one todo per case), so the
-   remaining cases survive a context reset instead of living only in this
-   conversation:
-   ```
-   - [ ] Happy path: Basic functionality
-   - [ ] Happy path: Boundary values
-   - [ ] Error case: Invalid input
-   - [ ] Error case: Error handling
-   ```
+## Delegating Cycles
 
-Which cases to write, and which boundary values matter, is domain reasoning —
-never delegate it to a script.
+The lead may run the cycles itself. Delegate when it pays:
 
-### Phase 2: Red-Green-Refactor
+- **Independent modules** — one delegate per module, launched together. They
+  share no test file, so nothing serializes them.
+- **A long run of cycles** whose detail the lead will not need afterwards, so
+  the lead's context stays clear for integration.
 
-#### Step 0: Hand the Cycles Off
+Use `general-purpose-sonnet` for well-specified cycles and
+`general-purpose-opus` when they involve ambiguous design, cross-cutting
+invariants, or security / concurrency / data-integrity risk. A Red that stays
+red for the wrong reason, or a Green that will not go green, and whose cause is
+not evident goes to `codex-debugger` with the `run_tests.py` payload.
 
-Delegate the Red-Green-Refactor loop with the six-element prompt contract from
-`.claude/rules/delegation.md`. One delegation per module, all launched together:
+The brief carries the case list (in order), the files the delegate may write
+(`tests/test_{module}.py`, the module under test), the rule against changing
+existing tests, and the Red/Green commands above as the completion criteria. Ask
+it to return the cycles completed (case → red label → green label), the files
+changed, any deviation from the case list and why, and anything that did not go
+green — referencing run logs by label rather than pasting them.
 
-```
-Task tool:
-  subagent_type: "general-purpose-sonnet"   # or general-purpose-opus, see the table above
-  prompt: |
-    Objective: Implement {module} by strict TDD, one test case at a time.
+The test-case list and the completion check below stay with the lead. A
+reported cycle with no matching `run_tests.py` exit `0` did not happen; re-run
+`--expect pass` yourself and read the diff before accepting delegated cycles.
 
-    Scope:
-    - Write only tests/test_{module}.py and src/{module}.py. Touch nothing else.
-    - Do not modify existing tests, and never skip, delete, or weaken an assertion.
+## Completion Check
 
-    Inputs:
-    - Test cases to implement, in this order: {the Phase 1 list}
-    - Read .claude/rules/coding-principles.md and .claude/rules/testing.md first.
-    - Existing conventions to follow: {paths of comparable modules}
-
-    Acceptance checks — run these yourself, per cycle, and never skip Red:
-      python3 .claude/skills/_shared/run_tests.py \
-        --target tests/test_{module}.py --expect fail --label red-{n}
-      python3 .claude/skills/_shared/run_tests.py \
-        --target tests/test_{module}.py --expect pass --label green-{n}
-    A Red that exits 2 with observed=passed/collection_error/no_tests_collected
-    is not a Red: fix the test, not the production code, and re-run.
-
-    Output shape:
-    ## Cycles completed (case -> red label -> green label)
-    ## Files changed
-    ## Deviations from the requested test cases, and why
-    ## Anything that did not go green
-
-    Context discipline: return this summary only; the run logs stay in
-    .claude/logs/ and are referenced by label, not pasted.
-```
-
-Then verify rather than trust: re-run `run_tests.py --expect pass` yourself and
-read the diff. A reported cycle with no matching `run_tests.py` exit `0` did not
-happen. If a cycle came back unfinished, escalate it (`general-purpose-opus` or
-`codex-debugger`) instead of re-sending the same prompt to the same tier.
-
-The steps below are the contract the delegate follows — and what the lead runs
-directly in the single-trivial-cycle case.
-
-#### Step 1: Write First Test (Red)
-
-```python
-# tests/test_{module}.py
-def test_{function}_basic():
-    """Test the most basic case"""
-    result = function(input)
-    assert result == expected
-```
-
-Confirm the test is red **for the right reason**:
-
-```bash
-python3 .claude/skills/_shared/run_tests.py \
-  --target tests/test_{module}.py --expect fail --label red-{n}
-```
-
-Exit `0` means it genuinely failed. Do not proceed to Green on any other exit
-code: on exit `2` read `observed` (see the table above), on exit `1`/`3` read
-`error` and `log_file`.
-
-#### Step 2: Implementation (Green)
-
-Write **minimal** code to pass the test:
-- Don't aim for perfection
-- Hardcoding is OK
-- Just make the test pass
-
-Confirm success:
-
-```bash
-python3 .claude/skills/_shared/run_tests.py \
-  --target tests/test_{module}.py --expect pass --label green-{n}
-```
-
-Exit `0` means the test now passes. Exit `2` with `observed: failed` means the
-implementation is not there yet — read `failed_tests`.
-
-#### Step 3: Refactoring (Refactor)
-
-Improve while tests still pass:
-- Remove duplication
-- Improve naming
-- Clean up structure
-
-```bash
-python3 .claude/skills/_shared/run_tests.py \
-  --target tests/test_{module}.py --expect pass --label refactor-{n}
-```
-
-When to refactor, and how far, stays a judgment call.
-
-#### Step 4: Next Test
-
-Return to Step 1 with the next test case from the Phase 1 list.
-
-### Phase 3: Completion Check
-
-Run the full quality gates:
+Run the full quality gates once the cycles are done:
 
 ```bash
 bash .claude/skills/_shared/verify.sh
@@ -257,14 +157,5 @@ Choosing the threshold is a project decision.
 - `tests/test_{module}.py`: {N} tests
 ```
 
-Every `[x]` above must correspond to a `run_tests.py --expect pass` run that
-exited `0`; mark nothing complete on the strength of having written it.
-
-## Notes
-
-- Write tests **first** (not after)
-- Keep each cycle **small**
-- Refactor **after** tests pass
-- Prioritize **working code** over perfection
-- Where the production code belongs follows the project's existing layout — that
-  is a design decision, not a derived path
+Every `[x]` above corresponds to a `run_tests.py --expect pass` run that exited
+`0`; mark nothing complete on the strength of having written it.

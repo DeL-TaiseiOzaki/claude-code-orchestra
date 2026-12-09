@@ -1,119 +1,75 @@
 ---
 name: context-loader
-description: ALWAYS activate this skill at the start of every task. Load shared rules from .claude/rules/ and project design context before executing any task.
+description: Find the project context a task depends on (working state, recent checkpoints, design decisions, library notes) when starting unfamiliar work or resuming after a break. Reports what exists and what is missing, so only what the task needs gets read.
 ---
 
 # Context Loader Skill
 
-## Purpose
+## When to Use
 
-Load canonical shared context from `.claude/` plus project-owned design
-documentation so every agent runtime uses the same source files.
+Use it when you start work in an unfamiliar part of the project or resume after
+a break, and the task depends on project state, recent progress, or design
+decisions. Skip it when that context is already in the conversation or the task
+is self-contained, such as a typo or a one-file fix whose location is known.
 
-## When to Activate
+Claude Code loads `.claude/rules/` automatically. A runtime that does not (for
+example a non-Claude main agent) reads the rule files the task bears on.
 
-**ALWAYS** - This skill must run at the beginning of every task to load project context.
-
-## Workflow
-
-### Step 1: Resolve the Read Plan
-
-Run `load_context.py` to get a deterministic read order instead of a
-hand-maintained file list, so the plan never drifts from what actually exists
-on disk:
+## Step 1: Get the Inventory
 
 ```bash
 python3 .claude/skills/context-loader/load_context.py [--task-libraries name,name]
 ```
 
 Pass `--task-libraries` (comma-separated) when the task names specific
-libraries; the script matches them against `.claude/docs/libraries/` and folds
-any hits into the read order.
+libraries; the script matches them against `.claude/docs/libraries/`.
 
 The JSON reports `{ok, read_order, rules, state, design, progress, libraries,
-missing, unreadable, warnings}`. `read_order` is the exact ordered list of
-repo-relative paths to read, in this order:
+missing, unreadable, warnings}`. `read_order` lists every context file that
+exists, in a fixed order: the rule files, `.claude/STATE.md`, `PROGRESS.md`,
+`.claude/docs/DESIGN.md`, then matched library docs. It is an inventory, not a
+reading assignment.
 
-1. the rule files in `.claude/rules/` (orchestration, coding principles,
-   delegation, dev environment, language, security, testing, tiers, CLI
-   contract, Codex delegation, and any newly added rule file);
-2. `.claude/STATE.md` — the active main agent and current working blocks;
-3. `PROGRESS.md` — the rolling record of the latest five checkpoints, and the
-   session-to-session continuity `/feature` reads first;
-4. `.claude/docs/DESIGN.md` — architecture decisions and constraints;
-5. any matched library docs.
+## Step 2: Read What the Task Needs
 
-### Step 2: Read Everything in `read_order`, Then Surface Gaps
+| File | Read it when |
+|------|--------------|
+| `.claude/STATE.md` | Resuming, or the task touches work recorded in its working blocks. It also names the active main agent. |
+| `PROGRESS.md` | Resuming: it holds the latest five checkpoints. |
+| `.claude/docs/DESIGN.md` | The task touches requirements, architecture, constraints, or a recorded decision. |
+| Matched library docs | The task uses that library. |
+| Rule files | Your runtime did not load them. |
 
-Read each path in `read_order`. Then check the rest of the report:
+Then check the rest of the report, because each field changes what the work can
+rely on:
 
-- **`missing`** — canonical files that do not exist at all (e.g.
-  `.claude/docs/DESIGN.md`, `PROGRESS.md`). Report these; do not silently
-  proceed as if they were empty.
-- **`unreadable`** — files that *do* exist but could not be read or decoded.
-  This is a filesystem or encoding problem, not an un-bootstrapped repository:
-  do not respond by suggesting `/start-project`.
-- **`warnings`** — `design.placeholder` is tri-state: `true` means
-  `.claude/docs/DESIGN.md` is absent or still the uninitialised `/start-project`
-  template (its "Background & Purpose" section is empty), `false` means real
-  prose, and `null` means the marker heading is gone so the question cannot be
+- **`missing`**: canonical files that do not exist (for example
+  `.claude/docs/DESIGN.md` or `PROGRESS.md`). Do not proceed as if they were
+  empty.
+- **`unreadable`**: files that exist but could not be read or decoded. That is a
+  filesystem or encoding problem, not an un-bootstrapped repository, so
+  `/start-project` is not the fix.
+- **`warnings`**: `design.placeholder` is `true` when `DESIGN.md` is absent or
+  still the uninitialised `/start-project` template, `false` when it holds real
+  prose, and `null` when the marker heading is gone and the question cannot be
   answered. `progress.entries: 0` means `PROGRESS.md` exists but holds no
-  checkpoint entry.
-- **`libraries.matched`** vs **`libraries.files`** — `matched` is what
-  `read_order` included for the current task; `files` is every doc that
-  exists. If a library relevant to the task isn't in `files` at all, its
-  documentation simply doesn't exist yet.
+  checkpoint.
+- **`libraries.matched`** vs **`libraries.files`**: `matched` is what the task
+  named and was found; `files` is every library doc. A relevant library absent
+  from `files` has no notes yet.
 
-Exit code 2 means `.claude/rules/` or `.claude/STATE.md` is missing entirely or
-unreadable — treat this as a hard stop, not a warning.
+Exit code 2 means `.claude/rules/` or `.claude/STATE.md` is missing or
+unreadable: the Orchestra runtime in this repository is incomplete, so report
+that rather than working around it.
 
-### Step 3: Route the Task Before Touching It
+## Step 3: Continue With the Task
 
-`.claude/rules/delegation.md` was just loaded, and it applies from here on: the
-default is to delegate, and working alone is the exception. Before the first
-`Read`, `Grep`, or `Edit` of the actual task, decide the route out loud:
-
-1. Does the whole task fall on the **Self-Handle List** (answer from loaded
-   context · one known file, ~20 lines or fewer · a named gate or a
-   skill-bundled lead script · user interaction)? If yes, do it directly.
-2. Otherwise name the route from the rule's table — `general-purpose-sonnet`,
-   `general-purpose-opus`, `codex-debugger`, Codex, `fable-advisor` — or the
-   skill that owns the workflow, and delegate with all six elements of the
-   Subagent Prompt Contract.
-3. Split independent units and launch them **in one message** so they run in
-   parallel.
-
-Deciding the route after investigating is the anti-pattern the rule names: the
-investigation was itself the delegable work. When both routes look defensible,
-delegate.
-
-### Step 4: Execute or Delegate the Task
-
-With the loaded context, execute the route chosen in Step 3, following:
-- Coding principles from rules
-- Design decisions from DESIGN.md
-- Library constraints from docs
-
-If the work was delegated, verification stays here: run the acceptance checks
-and inspect the diff before reporting the result as done.
-
-## Key Rules
-
-The rules themselves live in the files `read_order` enumerates — restating them
-here would be a hand-maintained duplicate of authoritative content, which is the
-drift this script exists to prevent. Apply what you read in
-`.claude/rules/coding-principles.md`, `dev-environment.md`, `language.md`,
-`security.md`, and `testing.md`.
+Apply what you read. Whether to do the work directly or hand part of it off is
+covered by `.claude/rules/delegation.md` (`## When Delegation Pays`).
 
 ## Output
 
-After loading context, briefly confirm to the user per
-`.claude/rules/language.md`:
-
-- how many rule files were read, and that `.claude/STATE.md` was read;
-- the `missing`, `unreadable`, and `warnings` arrays **quoted verbatim** from the
-  JSON — not paraphrased, not summarised as "no issues";
-- `design.placeholder` and `progress.entries` as reported;
-- **the route chosen in Step 3** — the subagent, Codex, or skill that will do
-  the work, or, when handling it directly, which Self-Handle List item applies;
-- ready to execute the task.
+If `missing`, `unreadable`, or `warnings` is non-empty, tell the user and quote
+the entries as the JSON reports them, since a gap can change what they expect
+from the work. Otherwise there is nothing to report about loading context;
+go on with the task.

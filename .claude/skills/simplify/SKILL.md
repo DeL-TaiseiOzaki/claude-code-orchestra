@@ -1,6 +1,6 @@
 ---
 name: simplify
-description: Simplify and refactor code while preserving functionality and library constraints.
+description: Refactor the given files for readability without changing behaviour or widening scope. simplify_gate.py records a gate baseline and the declared scope before any edit, then reports regressions and out-of-scope changes after. Produces the refactor and a report of what changed and how it was verified. Use when the user asks to simplify or refactor specific code.
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ Simplify and refactor $ARGUMENTS.
 
 This skill edits source code while promising not to change behaviour and not to
 widen its own scope. Both promises are checked rather than asserted: Step 0
-records a gate baseline and the declared target set, and Step 5 compares against
+records a gate baseline and the declared target set, and Step 2 compares against
 it. A refactor whose baseline was never recorded cannot be reported as verified.
 
 ## Declared Scope
@@ -18,19 +18,24 @@ it. A refactor whose baseline was never recorded cannot be reported as verified.
 Resolve `$ARGUMENTS` into a concrete list of files and/or directories **before
 editing anything**, and pass each one as a `--scope` entry in Step 0. That list
 is the answer to "was this a refactor or a rewrite" — anything else that changes
-is reported as `out_of_scope_files` and fails Step 5.
+is reported as `out_of_scope_files` and fails Step 2.
 
-## Simplification Principles
+## What Simpler Means Here
 
-1. **Single Responsibility** - 1 function = 1 thing
-2. **Short Functions** - Target under 20 lines
-3. **Shallow Nesting** - Early return, depth ≤ 2
-4. **Clear Naming** - Clear enough to not need comments
-5. **Type Hints Required** - On all functions
+- One responsibility per function; shallow nesting through early return; names
+  clear enough to need no comment; type hints on every function (the project's
+  coding principles, `.claude/rules/coding-principles.md`).
+- "Under 20 lines" and "depth ≤ 2" are guidance, not thresholds to enforce
+  mechanically. No bundled script measures them, deliberately: a rule that split
+  every 20-line function would produce worse code than it found. Judge each
+  hotspot on whether the extraction has a name worth having.
+- Preserve library behaviour and constraints. Check `.claude/docs/libraries/`
+  for every library the target uses, and search the web only for what those
+  notes do not answer.
+- Refactor only: no new features, API changes, or dependency changes, and no
+  test modified, skipped, or weakened.
 
-## Steps
-
-### 0. Record the Baseline (mandatory, before any edit)
+## Step 0: Record the Baseline (before any edit)
 
 ```bash
 python3 .claude/skills/simplify/simplify_gate.py --phase before \
@@ -40,13 +45,14 @@ python3 .claude/skills/simplify/simplify_gate.py --phase before \
 It runs `_shared/verify.sh` and `_shared/gather_diff.py` and writes
 `.claude/logs/simplify-baseline.json`: the gate status of every tool **as it is
 now**, the current HEAD, the declared scope, and any file that was already
-modified before you started. Without this, a gate that was red the whole time is
-indistinguishable from a regression this refactor introduced.
+modified before you started. This has to come first: without it, a gate that
+was red the whole time is indistinguishable from a regression this refactor
+introduced, and `--phase after` refuses to run.
 
 Read the JSON:
 
 - `overall_before` — `pass` / `fail` / `no_gates`. On `fail`, note which tools
-  are in the baseline as failing; Step 5 will report them as
+  are in the baseline as failing; Step 2 will report them as
   `pre_existing_failures` rather than blaming your refactor.
 - `pre_existing_changes[]` — dirty files you did not touch, excluded from the
   scope check later.
@@ -67,106 +73,26 @@ command with its exit code, and re-run with `--allow-no-gates` so the payload
 carries `allow_no_gates: true`. Do not edit code first and decide how to verify
 it afterwards.
 
-### Steps 1-4 Are Delegated
+## Step 1: Refactor
 
-Reading the target files, checking library behaviour, and applying the edits are
-all past the triggers in `.claude/rules/delegation.md` — an unread file, a
-codebase sweep, external lookup, more than ~30 lines of output. The lead keeps
-Step 0, Step 5, and the "is this actually simpler" judgment; everything between
-them is delegated, one delegation per scope entry, launched in parallel when the
-scopes are independent:
+Read the targets, find the hotspots worth changing, and apply the edits within
+the declared scope.
 
-```
-Task tool:
-  subagent_type: "general-purpose-sonnet"   # general-purpose-opus when the code carries
-                                            # security, concurrency, or data-integrity risk
-  prompt: |
-    Objective: Simplify {scope path} without changing observable behaviour.
+The lead may do this itself. Delegation pays when the scope has several
+independent entries (one delegate per entry, launched together) or when the
+target is large enough that reading it would crowd the lead's context. Use
+`general-purpose-sonnet`, or `general-purpose-opus` when the code carries
+security, concurrency, or data-integrity risk. The brief names the `--scope`
+entries from Step 0 as the only editable paths, the refactor-only limits above,
+and `bash .claude/skills/_shared/verify.sh` as the check to run before
+returning; ask for the hotspots found, the changes applied and why each reads
+better, library constraints that shaped or blocked a change, and anything
+deliberately left alone — as a summary, not diffs or file bodies.
 
-    Scope:
-    - Edit only these paths: {the same --scope entries passed in Step 0}.
-    - Refactor only. No new features, no API changes, no dependency changes.
-    - Do not modify, skip, or weaken any test.
+Step 0, Step 2, and the judgment of whether the result is actually simpler stay
+with the lead.
 
-    Inputs:
-    - Read .claude/rules/coding-principles.md first.
-    - Library constraints: .claude/docs/libraries/ (check every library the target uses;
-      WebSearch only what those notes do not answer).
-    - Apply the Simplification Principles and the patterns in
-      .claude/skills/simplify/SKILL.md (early return, extract function).
-
-    Acceptance checks — run before returning:
-      bash .claude/skills/_shared/verify.sh
-
-    Output shape:
-    ## Hotspots found (file:line -> problem)
-    ## Changes applied (file:line -> what and why it reads better)
-    ## Library constraints that shaped or blocked a change
-    ## Anything deliberately left alone
-
-    Context discipline: return the summary only; do not paste diffs or file bodies.
-```
-
-The reference material below is what the delegate follows — and what the lead
-applies directly when the target is a single already-open file of roughly 20
-lines or fewer (Self-Handle List item 2).
-
-### 1. Analyze Target Code
-
-- Read the file(s) to understand current structure
-- Identify complexity hotspots (deep nesting, long functions)
-- List functions/classes to simplify
-
-### 2. Check Library Constraints
-
-- Identify libraries used in target code
-- Check constraints in `.claude/docs/libraries/`
-- Web search for unclear library behaviors
-
-### 3. Plan Refactoring
-
-For each complexity issue:
-- What change to make
-- Why it improves readability
-- Verify it doesn't break library usage
-
-### 4. Execute Refactoring
-
-Apply changes following these patterns:
-
-**Early Return:**
-```python
-# Before
-def process(value):
-    if value is not None:
-        if value > 0:
-            return do_something(value)
-    return None
-
-# After
-def process(value):
-    if value is None:
-        return None
-    if value <= 0:
-        return None
-    return do_something(value)
-```
-
-**Extract Function:**
-```python
-# Before
-def main():
-    # 50 lines of mixed concerns
-    ...
-
-# After
-def main():
-    data = load_data()
-    result = process_data(data)
-    save_result(result)
-```
-
-### 5. Verify Against the Baseline
+## Step 2: Verify Against the Baseline
 
 ```bash
 python3 .claude/skills/simplify/simplify_gate.py --phase after
@@ -195,16 +121,8 @@ Exit codes: `0` no regression and no scope creep · `1` no readable baseline (ru
 `--phase before` first) · `2` a gate regressed, a file outside `--scope` changed,
 or no gate could run · `3` verify.sh / gather_diff.py failed.
 
-Then self-review `diff_file` yourself: the gate proves the tests still pass and
-the scope held, not that the result is *simpler*. That judgment is yours.
+`--phase after` is idempotent, so re-run it after fixing a regression.
 
-## Notes
-
-- Always preserve library features/constraints
-- Web search for unclear points
-- Don't change behavior (refactoring only) — `regressions[]` is the evidence
-- Run `--phase after` again after each significant change; it is idempotent
-- The "under 20 lines" and "depth ≤ 2" targets are guidance, not thresholds to
-  enforce mechanically. No bundled script measures them, deliberately: a rule
-  that split every 20-line function would produce worse code than it found.
-  Judge each hotspot on whether the extraction has a name worth having.
+Then read `diff_file` yourself: the gate proves the tests still pass and the
+scope held, not that the result is *simpler*. That judgment is yours. Report
+what became clearer, the `gates` object, and any `pre_existing_failures`.

@@ -1,10 +1,15 @@
 # Development Environment
 
-Project development environment and toolchain.
+The template's default toolchain for Python projects: uv, ruff, ty, pytest,
+and marimo. It applies when the project is a Python project that uses it; a
+project on another stack, or one whose root `AGENTS.md` names different
+commands, follows those instead and can replace this file.
 
 ## Package Management: uv
 
-**Do not use pip directly. All commands must go through uv.**
+Run Python tooling through uv rather than calling `pip` directly, so every
+command uses the project's locked environment and dependency changes land in
+`pyproject.toml` and `uv.lock`.
 
 ```bash
 # Add packages

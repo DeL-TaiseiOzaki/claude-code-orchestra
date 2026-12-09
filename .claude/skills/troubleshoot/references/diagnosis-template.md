@@ -1,8 +1,8 @@
 # Diagnosis Report Template
 
 Template contract for the Phase 3 user-facing diagnosis presentation.
-All sections are REQUIRED. OPTIONAL sections are marked explicitly.
-`{placeholder}` tokens are filled by the orchestrator from Phase 2 teammate outputs and Codex validation.
+Fill every section; there are no OPTIONAL sections.
+`{placeholder}` tokens are filled by the Lead from the Phase 2 root-cause and impact files and the Phase 3 plan check.
 
 ---
 
@@ -12,25 +12,24 @@ All sections are REQUIRED. OPTIONAL sections are marked explicitly.
 ### Error Reproduction
 {Reproduction result -- confirmed / partially confirmed / could not reproduce}
 
-### Root Cause (Root Cause Analyst + Codex)
+### Root Cause
 - **Defect**: {description of the underlying defect}
 - **Location**: `{file}:{line}`
 - **Trigger**: {conditions under which the error occurs}
 - **Evidence**: {key evidence supporting this conclusion}
-- **Codex confidence**: {Codex's assessment of root cause certainty}
+- **Confidence**: {how certain the root cause is, and what would change it}
 
-### Impact Assessment (Impact Investigator + Codex)
+### Impact Assessment
 - **Blast radius**: {affected code paths and features}
 - **Introducing commit**: {hash and description, if identified}
 - **External context**: {known issues, upstream fixes if any}
-- **Regression risk**: {what could break during fix}
-- **Codex risk assessment**: {Codex's regression risk verdict}
+- **Regression risk**: {what could break during fix, and how well it is bounded}
 
-### Fix Plan ({N} tasks) -- Codex Validated: {PASS / NEEDS_REVISION}
+### Fix Plan ({N} tasks) -- Plan check: {PASS / NEEDS_REVISION} ({Lead / Lead + Codex review})
 1. Write failing test to reproduce the bug
 2. {Fix task -- the core fix}
 3. {Additional fix tasks from blast radius}
-4. {Additional test cases recommended by Codex}
+4. {Additional test cases from the plan check}
 5. Run full test suite for regression check
 
 ### Alternative Approaches Considered

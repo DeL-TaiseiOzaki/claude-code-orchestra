@@ -44,9 +44,10 @@ and is read only when the user asks for that.
 
 ## Non-Goals
 
-The main agent should not directly perform large implementation, broad
-cross-codebase investigation, external research, or sequential reading of long
-logs. Delegate these unless the user explicitly requests otherwise.
+The main agent is not required to route every task. It may investigate and
+implement directly; agents and peer CLIs are options it uses when a hand-off
+pays (`.claude/rules/delegation.md` `## When Delegation Pays`). It does not
+make decisions that belong to the user.
 
 ## Agent Topology
 
@@ -70,10 +71,10 @@ live in `.claude/rules/tiers.md`.
 
 ## Routing Policy
 
-**Delegate by default; direct execution is the exception.** The main agent works
-alone only on the closed Self-Handle List in `.claude/rules/delegation.md`:
-answers from already-loaded context, a single known file edited by ~20 lines or
-fewer, named gates and skill-bundled lead scripts, and user-facing interaction.
+The main agent does work directly when that is cheapest, and hands off when a
+delegate buys parallelism, keeps long reading out of the conversation, adds an
+independent perspective, or supplies a capability it lacks. When it hands off,
+these are the routes:
 
 - Routine, clear implementation → `general-purpose-sonnet`.
 - Ambiguous, security-, concurrency-, data-integrity-, or migration-sensitive
@@ -83,25 +84,21 @@ fewer, named gates and skill-bundled lead scripts, and user-facing interaction.
 - External research and large-context analysis → `general-purpose-opus`.
 - Human-facing report drafts from supplied sources, careful video reading,
   Japanese polishing → `antigravity-delegate`.
-- Unknown root cause → `codex-debugger`.
+- A root cause that resists direct investigation → `codex-debugger`.
 - Repeatedly stuck or high-stakes arbitration → `fable-advisor`.
 
-Delegate as soon as any trigger fires — do not investigate first and then
-decide: a third file must be read, an unread file must be opened, output is
-likely to exceed ~30 lines, locations are unknown, external information must be
-verified, or a root cause is unproven. Independent units are delegated in
-parallel in one message. Delegation moves the work, never the accountability:
-run the acceptance checks and inspect the diff before reporting done. The full
-policy, route table, and subagent prompt contract live in
-`.claude/rules/delegation.md`; Codex-specific triggers and handoff requirements
-in `.claude/rules/codex-delegation.md`.
+Independent units can run in parallel in one message. Delegation moves the
+work, not the accountability: run the completion criteria and read the diff
+before reporting done. The full policy, route table, and subagent prompt
+contract live in `.claude/rules/delegation.md`; when Codex adds value and its
+handoff requirements, in `.claude/rules/codex-delegation.md`.
 
 ## Skill Catalog
 
 Use the canonical workflows in `.claude/skills/`:
 
-- Always start with `context-loader`.
-- Project context: `start-project`, `design-tracker`, `checkpointing`, `catchup`.
+- Project context: `context-loader` (unfamiliar area or resumed work),
+  `start-project`, `design-tracker`, `checkpointing`, `catchup`.
 - Delivery: `feature`, `plan`, `tdd`, `team-execute`, `troubleshoot`, `simplify`.
 - Investigation: `spike`, `research-lib`, `update-lib-docs`.
 - CLI plug-ins: `codex-system` (Codex), `antigravity-system` (Antigravity).
@@ -134,17 +131,18 @@ For implementation, report changed files, commands run, test results, and risks.
 - `.claude/docs/{research,libraries,plans,reviews}/`: durable findings and reviews.
 - `.claude/logs/`: generated local execution logs.
 
-Project-specific and mutable content never belongs in this file. Load
-`.claude/STATE.md`, `.claude/docs/DESIGN.md`, and only the rules relevant to the
-task before acting.
+Project-specific and mutable content never belongs in this file. Read
+`.claude/STATE.md` and `.claude/docs/DESIGN.md` when the task depends on
+project state or design, and the rules that bear on the task.
 
 ## Quality Gates
 
 - Match the user's request and preserve compatibility and scope boundaries.
 - Follow existing conventions; do not weaken, delete, or skip tests to pass.
-- Self-review the complete diff for unintended deletions, placeholders,
-  swallowed errors, hard-coded shortcuts, and unrelated edits.
-- Run relevant executable checks and independently verify delegated completion.
+- When the work is finished, run the checks that show it meets the request, and
+  read the final diff once for unintended deletions, placeholders, swallowed
+  errors, hard-coded shortcuts, and unrelated edits. Verify delegated work the
+  same way (`.claude/rules/delegation.md` `## Checking Delegated Results`).
 - Report the cause and blast radius of every failed or unrun check.
 
 ## Language Protocol

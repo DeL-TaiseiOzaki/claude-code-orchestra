@@ -1,6 +1,7 @@
 # Task Patterns Reference
 
-Common patterns for creating effective task lists.
+Patterns for the Phase 3 task list. Group work around outcomes with clear
+dependencies and verifiable boundaries, using the repository's real components.
 
 ## Task Granularity
 
@@ -26,42 +27,10 @@ Common patterns for creating effective task lists.
 - Write tests for auth flow
 ```
 
-## Task Categories
-
-### 1. Setup/Preparation
-Tasks that prepare the environment or scaffolding:
-- Install dependencies
-- Create directory structure
-- Set up configuration files
-- Create base classes/interfaces
-
-### 2. Core Implementation
-Main feature development:
-- Implement business logic
-- Create data models
-- Build API endpoints
-- Develop UI components
-
-### 3. Integration
-Connecting components:
-- Wire up dependencies
-- Connect to external services
-- Integrate with existing features
-
-### 4. Testing
-Verification tasks:
-- Write unit tests
-- Add integration tests
-- Manual testing checklist
-
-### 5. Documentation (Optional)
-Only when explicitly needed:
-- Update API docs
-- Add code comments for complex logic
-
 ## Dependency Ordering
 
-Order tasks by dependencies:
+Order tasks by dependencies, and mark which ones are independent — those are
+the ones that can be owned by separate implementers in parallel:
 
 ```
 1. [Independent] Create database schema
@@ -72,17 +41,13 @@ Order tasks by dependencies:
 6. [Depends on 5] Add authentication checks
 ```
 
-## Task Status Flow
-
-```
-pending → in_progress → completed
-                ↓
-         (if blocked)
-                ↓
-        Create new task for blocker
-```
+Shared state, interfaces, and migrations usually need one owner or an ordered
+integration step rather than parallel edits.
 
 ## Example: User Authentication Feature
+
+Setup, core implementation, integration, and testing are the usual groups;
+documentation tasks only when explicitly needed.
 
 ```
 ## Setup
@@ -107,9 +72,11 @@ pending → in_progress → completed
 - [ ] Test token refresh flow
 ```
 
+A task that hits a blocker stays `in_progress`; add a new task for the blocker.
+
 ## Complexity Estimation
 
-From Codex analysis, tag tasks with complexity:
+Tag tasks with complexity from the scope assessment:
 
 | Complexity | Time Estimate | Characteristics |
 |------------|---------------|-----------------|
@@ -119,9 +86,14 @@ From Codex analysis, tag tasks with complexity:
 
 ## When to Re-plan
 
-Create new tasks or consult Codex again when:
+Revise the task list when evidence changes the plan:
 
-1. **Unexpected complexity** — Task taking 2x+ estimated time
-2. **Blocker discovered** — Dependency on unfinished work
-3. **Scope change** — User adds new requirements
-4. **Technical pivot** — Chosen approach doesn't work
+1. **Unexpected complexity** — a task is far larger than its tag suggested
+2. **Blocker discovered** — a dependency on unfinished work
+3. **Scope change** — the user adds new requirements
+4. **Technical pivot** — the chosen approach does not work
+
+Consult Codex about the revision only when the new problem itself is worth a
+consult (for example, a pivot that reshapes a seam other code depends on);
+elapsed time alone is not a reason. A change of scope or approach that the user
+approved in the plan goes back to the user.

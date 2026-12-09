@@ -952,6 +952,40 @@ def test_install_and_update_warn_about_a_codex_model_pin_without_editing_it(
     assert settings.read_bytes() == pinned
 
 
+def test_update_reports_retired_hooks_left_in_settings_without_editing_them(
+    tmp_path: Path,
+) -> None:
+    template = build_template_repo(tmp_path)
+    current = tmp_path / "current"
+    stale = tmp_path / "stale"
+    for project in (current, stale):
+        init_git_repo(project)
+        result = run_install(project, script=template / "scripts/install.sh")
+        assert result.returncode == 0, result.stderr
+    stale_settings = stale / ".claude/settings.json"
+    stale_settings.write_text(
+        '{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", '
+        '"command": "python3 .claude/hooks/agent-router.py"}]}], '
+        '"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", '
+        '"command": "python3 .claude/hooks/error-to-codex.py"}]}]}}\n',
+        encoding="utf-8",
+    )
+    stale_bytes = stale_settings.read_bytes()
+
+    current_result = run_update(current, template)
+    stale_result = run_update(stale, template)
+
+    assert current_result.returncode == 0, current_result.stderr
+    assert "retired hooks" not in current_result.stdout
+    assert stale_result.returncode == 0, stale_result.stderr
+    assert (
+        "[WARN] .claude/settings.json still calls retired hooks: "
+        "agent-router.py error-to-codex.py."
+    ) in stale_result.stdout.splitlines()
+    assert stale_settings.read_bytes() == stale_bytes
+    assert (stale / ".claude/hooks/agent-router.py").is_file()
+
+
 def test_settings_pin_warning_is_silent_without_a_pin_and_flags_unparsed_json(
     tmp_path: Path,
 ) -> None:

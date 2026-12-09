@@ -1,84 +1,28 @@
 #!/usr/bin/env python3
-"""
-PostToolUse hook: Suggest Codex review after Plan tasks.
+"""Retired hook, kept as a no-op so existing settings keep working.
 
-This hook runs after Task tool execution and suggests Codex consultation
-for reviewing plans and implementation strategies.
+Event it was wired to: PostToolUse (Task).
+
+It suggested a Codex review after planning or design subagent runs.
+Reminders triggered by keywords, file counts, or error patterns fire whether
+or not the task needs the step they push, and they pushed the main agent to
+hand off work it could do directly. Whether to delegate or ask for a review
+is now the main agent's judgment, described in
+`.claude/rules/delegation.md`, and the template's `.claude/settings.json` no
+longer calls this file.
+
+The file stays because a project's settings.json is never overwritten by
+`scripts/update.sh`: if it still names this hook and the file were deleted,
+`python3` would exit with status 2, which Claude Code treats as a blocking
+hook error. Remove the entry from `.claude/settings.json`, then this file
+can be deleted.
 """
 
-import json
 import sys
 
-# Task descriptions that suggest planning/design work
-PLAN_INDICATORS = [
-    "plan",
-    "design",
-    "architect",
-    "structure",
-    "implement",
-    "strategy",
-    "approach",
-    "solution",
-    "refactor",
-    "migrate",
-    "optimize",
-]
 
-
-def should_suggest_codex_review(
-    tool_input: dict, tool_output: str | None = None
-) -> tuple[bool, str]:
-    """Determine if Codex review should be suggested after task completion."""
-    subagent_type = tool_input.get("subagent_type", "").lower()
-    description = tool_input.get("description", "").lower()
-    prompt = tool_input.get("prompt", "").lower()
-
-    # Check if this is a Plan agent
-    if subagent_type == "plan":
-        return True, "Plan task completed"
-
-    # Check description/prompt for planning keywords
-    combined_text = f"{description} {prompt}"
-    for indicator in PLAN_INDICATORS:
-        if indicator in combined_text:
-            return True, f"Task involves '{indicator}'"
-
-    return False, ""
-
-
-def main():
-    try:
-        data = json.load(sys.stdin)
-        tool_name = data.get("tool_name", "")
-
-        # Only process Task tool
-        if tool_name != "Task":
-            sys.exit(0)
-
-        tool_input = data.get("tool_input", {})
-        tool_output = data.get("tool_output", "")
-
-        should_suggest, reason = should_suggest_codex_review(tool_input, tool_output)
-
-        if should_suggest:
-            output = {
-                "hookSpecificOutput": {
-                    "hookEventName": "PostToolUse",
-                    "additionalContext": (
-                        f"[Codex Review Suggestion] {reason}. "
-                        "Consider having Codex review this plan for potential improvements. "
-                        "**Recommended**: Use Task tool with subagent_type='general-purpose-opus' "
-                        "to consult Codex and preserve main context."
-                    ),
-                }
-            }
-            print(json.dumps(output))
-
-        sys.exit(0)
-
-    except Exception as e:
-        print(f"Hook error: {e}", file=sys.stderr)
-        sys.exit(0)
+def main() -> None:
+    sys.stdin.read()
 
 
 if __name__ == "__main__":

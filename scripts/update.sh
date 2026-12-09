@@ -1311,6 +1311,36 @@ check_settings_files() {
     done
 
     warn_codex_model_pin
+    warn_retired_hooks
+}
+
+# Hooks that injected routing and review reminders were retired; each file now
+# ships as a no-op stub so a settings.json that still names it keeps working.
+# settings.json is project-owned, so the stale entries are only reported.
+RETIRED_HOOKS=(
+    "agent-router.py"
+    "check-codex-before-write.py"
+    "check-codex-after-plan.py"
+    "post-implementation-review.py"
+    "error-to-codex.py"
+    "post-test-analysis.py"
+)
+
+warn_retired_hooks() {
+    local settings="${PROJECT_ROOT}/.claude/settings.json"
+    local hook
+    local found=()
+    [[ -f "${settings}" && ! -L "${settings}" ]] || return 0
+
+    for hook in "${RETIRED_HOOKS[@]}"; do
+        if grep -Fq "hooks/${hook}" "${settings}"; then
+            found+=("${hook}")
+        fi
+    done
+    [[ ${#found[@]} -gt 0 ]] || return 0
+
+    warn ".claude/settings.json still calls retired hooks: ${found[*]}."
+    warn "They are now no-op stubs; remove their entries from settings.json (see the diff above). This script does not remove them."
 }
 
 # Orchestra resolves the Codex model on every call; an env.CODEX_MODEL pin in

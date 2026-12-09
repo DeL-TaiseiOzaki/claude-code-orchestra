@@ -26,11 +26,8 @@ only through the runtime's own description-based skill selection.
   "記録して", `/design-tracker`. This is the reliable path.
 - **Model invocation** from the description, at the runtime's discretion.
   Claude Code discovers the skill through `.claude/skills`. Codex does not load project skills from this template; it reads root `AGENTS.md`.
-- **No hook mechanism.** `.claude/hooks/` contains no design-tracker branch, and
-  the words a design conversation actually uses (設計 / design / architecture)
-  are claimed by `CODEX_TRIGGERS` in `agent-router.py`, which injects a *Codex*
-  consultation nudge instead. `check-codex-before-write.py` also nudges when
-  `DESIGN.md` is edited, but it blocks nothing — a freehand edit still lands.
+- **No hook mechanism.** No hook in `.claude/hooks/` reaches this skill or
+  guards `DESIGN.md`; a freehand edit still lands.
 
 So an agent in a design conversation must decide to record the decision; no
 automation will decide for it. If a decision was made and this skill was not

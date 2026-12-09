@@ -342,11 +342,13 @@ Use the routing policy and execution patterns in `.claude/rules/orchestration.md
 Product-specific delegation mechanics remain in `.claude/rules/` and the
 corresponding canonical agent or skill definitions.
 
-The posture is **delegation-first**: `.claude/rules/delegation.md` makes direct
-execution by the main agent the exception, limited to a closed Self-Handle List,
-and names the triggers, route table, and subagent prompt contract that every
-skill follows. Delegating moves the work, not the accountability — the caller
-still runs the acceptance checks and inspects the diff.
+The main agent decides whether to delegate and may investigate and implement
+directly. `.claude/rules/delegation.md` says when a hand-off pays (parallel
+independent pieces, reading whose detail the main agent will not need, an
+independent perspective, a missing capability), gives the route table and the
+subagent prompt contract, and says how to check what comes back. Delegating
+moves the work, not the accountability — the caller still runs the acceptance
+checks and inspects the diff.
 
 ## Directory Structure
 
@@ -404,7 +406,7 @@ is specific to one CLI lives in its plug-in (`.claude/skills/<cli>-system/`). No
 ### Stabilizing Codex Integration
 
 - Use templates from `@.claude/docs/CODEX_HANDOFF_PLAYBOOK.md` to standardize requests to Codex
-- `.claude/rules/codex-delegation.md` defines the "Codex-first delegation" policy and exception conditions
+- `.claude/rules/codex-delegation.md` says when a Codex consultation is worth its round trip and when to work without it
 - `codex exec` runs with `approval_policy` `never` (its default), so it never blocks in non-interactive flows, and the wrapper sends `--sandbox danger-full-access` for unrestricted execution unless the caller opts into `--sandbox read-only`
 - The shared wrappers default to the same unrestricted access rather than being quietly stricter than the CLI they wrap, so what an agent may touch does not depend on which path reached it. `--sandbox read-only` (Codex) and `--read-only` (`cli_consult.py`) remain explicit opt-ins for planning and review calls
 - Since nothing confines a delegated run, every wrapper call is bracketed by `.claude/skills/_shared/edit_provenance.py` and records the files it created, changed, or deleted — with `caller` and `label` — to `.claude/logs/cli-tools.jsonl`. That log is how you answer "which subagent changed this?"
@@ -415,15 +417,15 @@ The main workflow executes two skills in sequence.
 
 ```
 /feature <feature>   Planning: mode determination → understanding → research & design → plan
-    ↓ After user approval (COMPLEX route)
-/team-execute        Phase 1: Parallel implementation → Phase 2: Parallel review (Agent Teams)
+    ↓ After user approval (when the plan splits by file ownership)
+/team-execute        Phase 1: Parallel implementation → Phase 2: Completion review
 ```
 
-1. **Mode determination**: existing (Codex-direct design) or greenfield (Agent Teams research & design)
-2. **Opus subagent** analyzes the codebase (1M context) + **Claude** conducts requirements gathering with the user
-3. Existing mode: **Codex** designs, plans, and validates. Greenfield mode: **Agent Teams** — Researcher (Opus) and Architect (Codex) work in parallel
-4. **Claude** integrates research and design, then presents the plan to the user
-5. After approval, `/team-execute` runs parallel implementation by module, then parallel review for security, quality, and testing (`--review-only` skips implementation)
+1. **Mode determination**: existing (an established codebase) or greenfield (a large or new feature that needs external research first)
+2. **Claude** gathers requirements with the user and scans the codebase, handing a broad sweep to an Opus subagent when that keeps long reading out of the conversation
+3. Existing mode: the lead designs and plans, consulting **Codex** when an independent second model is worth the round trip (cross-cutting or security-sensitive design, a new seam, or the user asks). Greenfield mode: research and design run as an Agent Team, a research subagent, or the lead alone, depending on how the work splits
+4. **Claude** checks the plan against the brief and presents it to the user
+5. After approval, the lead implements directly, hands a large well-specified change to Codex, or runs `/team-execute` when the plan splits into independent pieces; every route closes with the same quality gates, diff evidence, and Success Criteria check
 
 ## Skills
 
@@ -447,17 +449,17 @@ One entry point for feature work, with two modes (merger of the old `/add-featur
 ```
 
 **Modes:**
-- **existing** (formerly `/add-feature`) — Codex-first addition to an established codebase: Opus subagent + Codex scope & impact analysis, then Codex architecture design, implementation plan, and validation
-- **greenfield** (formerly `/start-feature`) — large/new feature requiring external research: Opus subagent codebase analysis, then Agent Teams (Researcher [Opus] + Architect [Codex]) perform parallel research & design
+- **existing** (formerly `/add-feature`) — addition to an established codebase: scope, design, and plan, with Codex consulted where an independent analysis pays
+- **greenfield** (formerly `/start-feature`) — large/new feature requiring external research: research and design by an Agent Team (example roles: Researcher, Architect), a research subagent, or the lead
 
-**Shared complexity-based routing:**
-- SIMPLE (1-3 files, <50 LOC) → Direct Codex implementation
-- MODERATE (3-5 files) → Codex implementation + `/team-execute --review-only`
-- COMPLEX (5+ files) → `/team-execute`
+**Typical implementation routes** (the complexity class describes the work; it does not require delegation):
+- SIMPLE (1-3 files, <50 LOC) → the lead implements directly
+- MODERATE (3-5 files) → the lead or Codex implements; add `/team-execute --review-only` when the change is risky enough to want independent review
+- COMPLEX (5+ files) → `/team-execute` when the plan splits by file ownership; otherwise the lead or Codex implements in dependency order
 
 #### `/team-execute` — Parallel Implementation + Review (unified)
 
-Two-phase Agent Teams execution (merger of the old `/team-implement` and `/team-review`). Executes based on the plan approved in `/feature`.
+Two-phase Agent Teams execution (merger of the old `/team-implement` and `/team-review`). Executes based on the plan approved in `/feature` or `/plan`. The team is sized to how the work splits by file ownership; a team of one is fine.
 
 ```
 /team-execute                 # Phase 1 IMPLEMENT → Phase 2 REVIEW
@@ -465,27 +467,26 @@ Two-phase Agent Teams execution (merger of the old `/team-implement` and `/team-
 ```
 
 **Phase 1 IMPLEMENT:**
-- Launches Teammates per module/layer with separated file ownership
-- Manages dependencies via shared task list for autonomous coordination
-- Each Teammate records a work log to `.claude/logs/agent-teams/` upon completion
+- Launches teammates per independent workstream with separated file ownership (checked before spawning, reconciled against git afterwards)
+- Manages dependencies via a shared task list; the lead may take a workstream itself
+- Each teammate records a work log to `.claude/logs/agent-teams/`; the lead runs the quality gates once on the integrated tree
 
-**Phase 2 REVIEW (reviewer composition):**
-- **Security Reviewer** — Detects security vulnerabilities
-- **Quality Reviewer** — Checks code quality & pattern compliance (leveraging Codex)
-- **Test Reviewer** — Validates test coverage & quality
+**Phase 2 REVIEW:**
+- One completion review of the integrated change, along the dimensions it warrants: security (auth, input handling, secrets, injection surfaces), quality, test coverage
+- The lead may review a small change alone; a Codex consultation for the quality review is optional
 
 #### `/spike` — Technical Investigation & Feasibility Study
 
-A Codex-first, time-boxed technical investigation. Produces a **decision document** (with go/no-go recommendation). Provides decision-making material, not an implementation plan.
+A time-boxed technical investigation within a time budget the user agrees to. Produces a **decision document** (GO / NO-GO / INCONCLUSIVE, scored against stated success criteria). Provides decision-making material, not an implementation plan.
 
 ```
 /spike Should we adopt WebSocket or SSE?
 ```
 
 **Workflow:**
-1. **Claude + Codex** → Frame investigation questions & define constraints
-2. **Agent Teams** → Researcher (Opus external research) and Feasibility Analyst (Codex deep analysis) investigate in parallel
-3. **Codex** → Synthesize into go/no-go recommendation & produce research report
+1. **Frame** → the question, constraints, success criteria, and time budget, agreed with the user
+2. **Investigate** → the lead directly, or a team when the work splits into independent threads (for example external research next to feasibility analysis), with an optional throwaway prototype; Codex is consulted where an independent analysis pays
+3. **Decide** → score the findings against the success criteria and write the decision document
 
 > After a GO decision, proceed to implementation with `/feature`
 
@@ -524,33 +525,28 @@ Simplifies code and improves readability.
 
 #### `/troubleshoot` — Error Diagnosis & Fix Planning
 
-Diagnoses errors and creates fix plans through multi-agent coordination centered on Codex.
+Diagnoses a non-obvious error or bug and plans its fix: reproduce it with `repro.py`, trace the root cause and blast radius, and produce a checked fix plan for user approval. Fix obvious one-file bugs directly instead.
 
 ```
 /troubleshoot TypeError: cannot unpack non-iterable NoneType object
 ```
 
 **Workflow:**
-1. **Opus subagent + Codex** → Error reproduction & context collection
-2. **Agent Teams** → Root Cause Analyst (Codex-driven) and Impact Investigator (Opus + Codex) diagnose in parallel
-3. **Claude + Codex** → Fix plan integration & user approval
+1. **Reproduce** → a reproducible failure and the context around it (an Opus subagent only when the trace covers many files or large logs)
+2. **Diagnose** → root cause and impact, by the lead or by parallel investigators testing competing hypotheses; Codex is consulted when the cause stays unproven
+3. **Plan** → a fix plan checked against the diagnosis, then user approval; implementation is a separate step (`/team-execute`)
 
 ### Agent Delegation
 
 #### `/codex-system` — Codex CLI Integration
 
-Used for design decisions, debugging, and trade-off analysis.
-
-**Trigger examples:**
-- "How should this be designed?" "How should I implement this?"
-- "Why isn't this working?" "I'm getting an error"
-- "Which is better?" "Compare these options"
+How to consult Codex through the shared wrapper: prompt contract, sandbox modes, model policy, and how to verify what comes back. Worth its round trip for a design decision with lasting consequences, a security-sensitive or concurrent change, a diagnosis that has stalled, a large well-specified implementation that can run in parallel, or when the user asks for Codex (`.claude/rules/codex-delegation.md`).
 
 ### Documentation
 
 #### `/design-tracker` — Design Decision Tracking
 
-Detects design decisions during conversation and structurally updates the relevant section of `.claude/docs/DESIGN.md` (機能要件 / 非機能要件 / アーキテクチャ / 技術選定 / 制約 / Key Decisions). Activates proactively and also on explicit requests ("record this", "update DESIGN").
+Detects design decisions during conversation and structurally updates the relevant section of `.claude/docs/DESIGN.md` (機能要件 / 非機能要件 / アーキテクチャ / 技術選定 / 制約 / Key Decisions). Reached through explicit requests ("record this", "update DESIGN", `/design-tracker`) or the runtime's description-based skill selection; nothing activates it automatically, so a decision not recorded in the moment is recorded at the next checkpoint.
 
 #### `/research-lib` — Library Research
 
@@ -747,19 +743,23 @@ uv run ruff check .
 
 ## Hooks
 
-Automation hooks execute agent coordination and quality checks at the appropriate timing.
+Hooks do deterministic work only: logging and formatting. None of them tells
+the agent whom to delegate to or when to ask for a review; that is the main
+agent's judgment (`.claude/rules/delegation.md`).
 
 | Hook | Trigger | Action |
 |--------|----------|------|
-| `agent-router.py` | User input | Suggests routing to Codex / Opus subagent / `antigravity-delegate` |
 | `lint-on-save.py` | File save | Auto-runs lint |
-| `check-codex-before-write.py` | Before file write | Suggests consulting Codex |
-| `check-codex-after-plan.py` | After Task execution | Suggests Codex review after planning/design tasks |
-| `post-bash-check.py` | Any Bash tool call | Dispatcher: runs error detection, test-failure analysis, and Codex I/O logging in one process (deduped) |
-| `error-to-codex.py` | Bash error detected | Suggests codex-debugger subagent (invoked in-process by `post-bash-check.py`) |
-| `post-test-analysis.py` | Test/build failure | Suggests debug analysis via Codex (invoked in-process by `post-bash-check.py`) |
-| `post-implementation-review.py` | After large implementation | Suggests code review via Codex |
+| `post-bash-check.py` | Any Bash tool call | Records peer-CLI wrapper and `codex exec` calls through `log-cli-tools.py` |
 | `log-cli-tools.py` | Codex execution | Records I/O logs (invoked in-process by `post-bash-check.py`; also runs standalone on `TaskCompleted`) |
+
+`agent-router.py`, `check-codex-before-write.py`, `check-codex-after-plan.py`,
+`post-implementation-review.py`, `error-to-codex.py`, and
+`post-test-analysis.py` used to inject routing and review reminders on
+keywords, file counts, and error patterns. They are retired and ship as no-op
+stubs only so that a project whose `.claude/settings.json` still names them
+keeps working; `scripts/update.sh` lists any it finds. Remove those entries
+from your settings, and the stubs can then be deleted.
 
 ## Language Rules
 
