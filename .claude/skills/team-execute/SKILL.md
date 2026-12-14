@@ -6,7 +6,7 @@ description: |
   (checked before spawning and reconciled against git with check_ownership.py)
   and runs the quality gates once on the integrated tree. Phase 2 REVIEW reviews
   the integrated change along the dimensions it warrants (security, quality,
-  test coverage) and reports prioritized findings. Use after /feature or /plan
+  test coverage) and reports prioritized findings. Use after /feature or /plan-doc
   approval; pass --review-only to review an existing change (manual or Codex
   implementation). Replaces /team-implement and /team-review.
 metadata:
@@ -15,7 +15,7 @@ metadata:
 
 # Team Execute
 
-Runs the plan the user approved in `/feature` or `/plan` with an Agent Team, then
+Runs the plan the user approved in `/feature` or `/plan-doc` with an Agent Team, then
 reviews the finished change once. Every teammate is an independent Claude
 instance that re-reads its context and spends a full session of tokens, so the
 team is sized to how the work actually splits by file ownership. A team of one
@@ -29,7 +29,7 @@ is fine.
 
 ## Prerequisites
 
-- Phase 1: `/feature` or `/plan` is complete and the user has approved the plan;
+- Phase 1: `/feature` or `/plan-doc` is complete and the user has approved the plan;
   the architecture is in `.claude/docs/DESIGN.md` and a task list exists.
 - Phase 2: implementation is complete. "All tests pass" is not taken on trust:
   Step 2-1 runs `verify.sh` and collects diff evidence before anyone reviews.
@@ -45,10 +45,10 @@ Read these before planning the team, so execution follows the plan:
 - **`.claude/docs/research/`** — research findings and library constraints
 - **`PROGRESS.md`** (repo root) — rolling summary of recent sessions and next actions
 - **`.claude/docs/plans/{slug}.md`** — the approved implementation plan, when the
-  plan came from `/plan` (validated there with `validate_doc.py --contract
-  plan-doc`; `/plan` hands over the slug as `Next: /team-execute with slug {slug}`)
+  plan came from `/plan-doc` (validated there with `validate_doc.py --contract
+  plan-doc`; `/plan-doc` hands over the slug as `Next: /team-execute with slug {slug}`)
 
-Reuse the `slug` that `/feature` or `/plan` resolved, so work logs
+Reuse the `slug` that `/feature` or `/plan-doc` resolved, so work logs
 (`.claude/logs/agent-teams/{team-name}/`) and research/design files line up
 across phases. Step 1-1 resolves the workspace for a full run; Step 2-1
 re-resolves it for a `--review-only` entry.

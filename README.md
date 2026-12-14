@@ -459,7 +459,7 @@ One entry point for feature work, with two modes (merger of the old `/add-featur
 
 #### `/team-execute` — Parallel Implementation + Review (unified)
 
-Two-phase Agent Teams execution (merger of the old `/team-implement` and `/team-review`). Executes based on the plan approved in `/feature` or `/plan`. The team is sized to how the work splits by file ownership; a team of one is fine.
+Two-phase Agent Teams execution (merger of the old `/team-implement` and `/team-review`). Executes based on the plan approved in `/feature` or `/plan-doc`. The team is sized to how the work splits by file ownership; a team of one is fine.
 
 ```
 /team-execute                 # Phase 1 IMPLEMENT → Phase 2 REVIEW
@@ -492,12 +492,14 @@ A time-boxed technical investigation within a time budget the user agrees to. Pr
 
 ### Development
 
-#### `/plan` — Implementation Plan
+#### `/plan-doc` — Implementation Plan
 
 Breaks down requirements into concrete steps.
 
+Named `plan-doc` (formerly `plan`) so that Claude Code's built-in `/plan`, which enters plan mode, stays available.
+
 ```
-/plan Add API endpoint
+/plan-doc Add API endpoint
 ```
 
 **Output:**

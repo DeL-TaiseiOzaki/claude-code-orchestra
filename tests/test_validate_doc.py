@@ -983,7 +983,9 @@ REFERENCE_TEMPLATES: dict[str, tuple[tuple[str, str | None, str | None], ...]] =
             "## Validate the Document",
         ),
     ),
-    "plan-doc": ((".claude/skills/plan/SKILL.md", "### 4. Output Format", "## Notes"),),
+    "plan-doc": (
+        (".claude/skills/plan-doc/SKILL.md", "### 4. Output Format", "## Notes"),
+    ),
     "feature-brief": (
         (
             ".claude/skills/feature/references/brief-templates.md",
