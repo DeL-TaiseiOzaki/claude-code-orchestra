@@ -34,3 +34,7 @@ all exist and are non-trivial; exit 2 means one is missing or empty (read
 `--require prototype_dir`: `prototype_dir` is not required by default, so
 without it a PROTOTYPE spike passes this gate with no prototype on disk. An
 empty directory does not satisfy it. Resolve any gap before Step 4.
+
+## Workspace resolution (Phase 1 Step 0)
+
+`workspace.py --create`: Exit 0 resolved/created; 1 bad args; 2 applies only to `--verify` (used later in Phase 3); 3 the workspace directories could not be created.

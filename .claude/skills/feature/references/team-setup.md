@@ -91,3 +91,11 @@ Spawn two teammates:
 
 Wait for both teammates to complete their tasks.
 ```
+
+## Work logs
+
+Every teammate this skill spawns writes its work log to
+`.claude/logs/agent-teams/{team-name}/{teammate}.md` per the shared format:
+`.claude/skills/_shared/work-log-format.md`. The logs are validated before
+Phase 3 and embedded by `/checkpointing`, so a teammate run without one counts
+as unfinished.

@@ -56,36 +56,12 @@ python3 .claude/skills/_shared/codex_consult.py (--prompt-file PATH | --prompt-s
 
 ### Subagent Pattern (Recommended)
 
-```
-Task tool parameters:
-- subagent_type: "general-purpose-opus"
-- run_in_background: true (optional)
-- prompt: |
-    Consult Codex about: {topic}
-
-    Write the prompt body below to a file, then run the wrapper against it:
-
-    Objective: {single-sentence objective}
-    Constraints:
-    - {constraint 1}
-    Relevant files:
-    - {file paths}
-    Acceptance checks:
-    - {commands}
-    Output format:
-    ## Analysis
-    ## Recommendation
-    ## Implementation Plan
-    ## Risks
-    ## Next Steps
-
-    python3 .claude/skills/_shared/codex_consult.py --prompt-file {prompt_path} --label {short-slug} --sandbox read-only
-
-    Parse the JSON result. ok: true means only that codex exec exited 0 — it is
-    not a completion report. Read response_file for the full analysis, and judge
-    it yourself: state which claims you verified and which you could not.
-    Return CONCISE summary (key recommendation + rationale + what is unverified).
-```
+Delegate the consult to `general-purpose-opus` (optionally in the background):
+it writes the prompt body to a file, runs the wrapper with `--sandbox
+read-only`, reads `response_file`, and returns a concise summary that says which
+claims it verified. `ok: true` means only that `codex exec` exited 0; it is not
+a completion report. The Task tool parameters and prompt:
+`references/subagent-pattern.md`.
 
 For a **write-access** subagent call, add the Verify Before Trusting steps to the delegated prompt as well, and require the subagent to return the `verify.sh` and `verify_delegation.py` verdicts. A subagent that summarises Codex's self-report without them has not verified anything, and its summary must not be treated as a completion.
 
@@ -223,7 +199,7 @@ table: `references/plugin-commands.md`.
 
 Detailed templates and patterns in `references/`:
 
-- Detail moved out of this file: [model-policy.md](references/model-policy.md), [peer-cli.md](references/peer-cli.md), [plugin-commands.md](references/plugin-commands.md), [sandbox.md](references/sandbox.md), [task-templates.md](references/task-templates.md), [wrapper-output.md](references/wrapper-output.md)
+- Detail moved out of this file: [model-policy.md](references/model-policy.md), [peer-cli.md](references/peer-cli.md), [plugin-commands.md](references/plugin-commands.md), [sandbox.md](references/sandbox.md), [subagent-pattern.md](references/subagent-pattern.md), [task-templates.md](references/task-templates.md), [wrapper-output.md](references/wrapper-output.md)
 - [agent-prompts.md](references/agent-prompts.md) — Prompt templates for specialized review agents (Architect, etc.)
 - [code-review-task.md](references/code-review-task.md) — Prompt template for delegating code review to Codex
 - [delegation-patterns.md](references/delegation-patterns.md) — Delegation decision flowchart and detailed patterns

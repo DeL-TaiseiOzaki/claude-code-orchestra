@@ -85,7 +85,7 @@ Resolve this spike's deterministic workspace once. The title becomes file and di
 python3 .claude/skills/_shared/workspace.py --skill spike --title "{short English title}" --create
 ```
 
-This prints one JSON object: `slug`, `team_name`, and `paths` (`brief`, `research`, `feasibility`, `report`, `prototype_dir`, `team_dir`). Exit 0 resolved/created; 1 bad args; 2 applies only to `--verify` (used later in Phase 3); 3 the workspace directories could not be created. Use `{slug}`, `{team_name}`, and every `paths.*` value from this JSON verbatim for the rest of this skill -- do not re-derive them by hand in a later phase.
+This prints one JSON object: `slug`, `team_name`, and `paths` (`brief`, `research`, `feasibility`, `report`, `prototype_dir`, `team_dir`). Use `{slug}`, `{team_name}`, and every `paths.*` value from this JSON verbatim for the rest of this skill -- do not re-derive them by hand in a later phase.
 
 ### Step 1: Agree the Parameters with the User
 
@@ -172,31 +172,12 @@ subagent task (`general-purpose-opus` has WebSearch/WebFetch), not a team.
 
 ### Agent Team Option
 
-Divide the team by the context each thread needs. One common split, as an
-example rather than a fixed roster:
-
-| Teammate | Owns | Writes |
-|----------|------|--------|
-| Researcher | External evidence (WebSearch/WebFetch) | `{paths.research}`; log `{paths.team_dir}researcher.md` |
-| Feasibility Analyst | Codebase compatibility, risks, the prototype | `{paths.feasibility}`; log `{paths.team_dir}feasibility-analyst.md` |
-
-Create an agent team named `{team_name}` and give each teammate:
-
-- the slug, the brief at `{paths.brief}`, the sub-questions it owns, and its
-  output file and log path;
-- the deadline from the brief, and to write up what it has -- open questions
-  marked UNKNOWN -- when the deadline arrives rather than run past it;
-- which teammate to message when a finding changes that teammate's scope
-  (e.g. research finds a database allows a single writer: a blocker the
-  feasibility analysis must address, which sends research after
-  write-queuing support);
-- the pointer to "When Codex Adds Value" in `.claude/skills/spike/SKILL.md`,
-  and the work log requirement below.
-
-**Work log.** Each teammate writes its log to
-`{paths.team_dir}{teammate-name}.md` per
-`.claude/skills/_shared/work-log-format.md`, keeping all five core sections;
-the role-specific sections for the example roles are in `references/team.md`.
+Divide the team by the context each thread needs. The example split
+(Researcher and Feasibility Analyst), what each teammate is given (the brief
+path, its sub-questions, its output and log paths, the deadline, whom to
+message), and the work-log sections are in `references/team.md`. Each
+teammate writes up what it has, open questions marked UNKNOWN, when the
+deadline arrives rather than running past it.
 
 ### Optional Codex Consults
 

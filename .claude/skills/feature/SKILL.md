@@ -52,15 +52,7 @@ Decide the MODE first: it selects which phases run. Signals:
 Picking the wrong path is the costliest mistake in this skill, so when the
 signals are mixed, ask via `AskUserQuestion` rather than guess:
 
-```yaml
-question: "Which feature mode applies?"
-multiSelect: false
-options:
-  - label: "existing"
-    description: "Add to an established codebase; conventions known; no external research (old /add-feature)."
-  - label: "greenfield"
-    description: "Large/new feature; needs external research before design (old /start-feature)."
-```
+The question and its two options: `references/mode-question.md`.
 
 ## When NOT to Use
 
@@ -182,11 +174,8 @@ defer it to post-implementation. Either way it is written exactly once per featu
 
 ### Work Logs (Agent Teams roles)
 
-Every teammate this skill spawns writes its work log to
-`.claude/logs/agent-teams/{team-name}/{teammate}.md` per the shared format:
-`.claude/skills/_shared/work-log-format.md`. The logs are validated before
-Phase 3 and embedded by `/checkpointing`, so a teammate run without one counts
-as unfinished.
+Every teammate writes a work log; a run without one counts as unfinished
+(`references/team-setup.md` § Work logs).
 
 ---
 
@@ -256,14 +245,9 @@ the plan. MODE=existing:
 python3 .claude/skills/_shared/workspace.py --skill feature --slug {slug} --verify
 ```
 
-MODE=greenfield consumes the `research` artifact as well, and that key is not
-required by default — so name it explicitly, otherwise the gate verifies the
-scan and stays blind to the file Step 1 just read:
-
-```bash
-python3 .claude/skills/_shared/workspace.py --skill feature --slug {slug} \
-  --verify --require research
-```
+MODE=greenfield adds `--require research`, or the gate stays blind to the
+research file Step 1 read (`references/mode-greenfield.md` § Phase 3 artifact
+gate).
 
 Do not present a plan built on a brief or a scan that was never written.
 Exit codes: `references/gates.md` § Artifact gate.

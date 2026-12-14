@@ -110,3 +110,14 @@ Ordering when a greenfield Architect teammate runs: it writes its design
 decisions during Phase 2G through this same script; the lead writes only after
 **all** teammates have finished (Phase 3 Step 3), and records only what the
 Architect did not.
+
+## Phase 3 artifact gate
+
+MODE=greenfield consumes the `research` artifact as well, and that key is not
+required by default — so name it explicitly, otherwise the gate verifies the
+scan and stays blind to the file Step 1 just read:
+
+```bash
+python3 .claude/skills/_shared/workspace.py --skill feature --slug {slug} \
+  --verify --require research
+```
