@@ -63,7 +63,7 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 # reject the very slug _package_slug() produces for "ruamel.yaml".
 PACKAGE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
-# Mirrors PACKAGE_NAME_RE in update-lib-docs/lib_inventory.py, so the two
+# Mirrors PACKAGE_NAME_RE in lib_inventory.py, so the two
 # normalizations strip PEP 508 extras and specifiers identically.
 _PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*")
 

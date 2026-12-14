@@ -381,7 +381,7 @@ SUCCESS_CASES: dict[Path, tuple[Callable[[Path], None], list[str]]] = {
     SKILLS_DIR / "context-loader" / "load_context.py": (_prep_agent_docs, []),
     SKILLS_DIR / "catchup" / "collect_repo_state.py": (_prep_git_repo, []),
     SKILLS_DIR / "troubleshoot" / "repro.py": (_prep_nothing, ["true"]),
-    SKILLS_DIR / "update-lib-docs" / "lib_inventory.py": (_prep_nothing, []),
+    SKILLS_DIR / "_shared" / "lib_inventory.py": (_prep_nothing, []),
 }
 
 SUCCESS_EXEMPT: dict[Path, str] = {
@@ -501,7 +501,7 @@ CLOCK_MARKERS = ("datetime.now(", "date.today(", "datetime.utcnow(", "time.time(
 # `--today YYYY-MM-DD` instead of `--now ISO8601`. It stamps nothing — the
 # date is only compared against `Last Updated` for staleness — and its strict
 # format is pinned by tests/test_lib_inventory.py.
-CLOCK_FLAG_EXCEPTIONS = {SKILLS_DIR / "update-lib-docs" / "lib_inventory.py": "--today"}
+CLOCK_FLAG_EXCEPTIONS = {SKILLS_DIR / "_shared" / "lib_inventory.py": "--today"}
 
 
 @pytest.mark.parametrize("script", PYTHON_SCRIPTS, ids=_script_id)
@@ -702,7 +702,7 @@ def test_the_tomllib_scripts_use_the_guarded_fallback() -> None:
     for relative in (
         "catchup/collect_repo_state.py",
         "start-project/detect_stack.py",
-        "update-lib-docs/lib_inventory.py",
+        "_shared/lib_inventory.py",
     ):
         source = (SKILLS_DIR / relative).read_text(encoding="utf-8")
         assert "import tomli as tomllib" in source, relative

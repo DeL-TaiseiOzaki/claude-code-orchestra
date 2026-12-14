@@ -26,9 +26,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = REPO_ROOT / ".claude" / "skills" / "_shared" / "workspace.py"
-LIB_INVENTORY = (
-    REPO_ROOT / ".claude" / "skills" / "update-lib-docs" / "lib_inventory.py"
-)
+LIB_INVENTORY = REPO_ROOT / ".claude" / "skills" / "_shared" / "lib_inventory.py"
 
 
 def _load_module(path: Path, name: str) -> ModuleType:

@@ -40,6 +40,7 @@ swallowed. Both failure modes are worse than the split.
 | `validate_doc.py` | Validate a markdown document (work log, lib doc, plan, brief, diagnosis, guide, checkpoint summary, PROGRESS, spike/bug report) against a named `## ` section contract; `--expect-files N` makes "nobody wrote one" a failure. |
 | `append_state_block.py` | Typed writers for `.claude/STATE.md`: `--type feature\|bug-fix\|project` appends a `## Current …` work block, `--type repository-identity` replaces the `## Repository Identity` body `/start-project` owns. Writer Safety Contract. |
 | `update_design.py` | Typed writers for `.claude/docs/DESIGN.md`: rows for Key Decisions, requirements, NFRs, tech choices, and agent roles, plus named section appends. Idempotent; `--require-change` makes a `no-op` exit `2`. Writer Safety Contract. |
+| `lib_inventory.py` | Inventory `.claude/docs/libraries/` against the project's declared and locked dependency versions: per-doc age and version drift, undocumented dependencies, and manifest errors. Used by `research-lib` (the version to document) and `update-lib-docs` (what is stale). |
 | `gather_diff.py` | Collect the review scope of a change — changed files, the full patch, and a lint snapshot of the changed Python files. Includes uncommitted work; an empty scope is `scope_empty: true` + exit `2`, never a clean review. |
 | `run_tests.py` | Run one test target and compare the observed outcome against `--expect fail\|pass`, so the TDD Red/Green invariant is an exit code. Distinguishes `failed` from `collection_error` and `no_tests_collected`. |
 | `verify_delegation.py` | Collect Guardrail evidence about a delegated run's diff (deletions, placeholders, weakened tests, out-of-scope files). Reports; never accepts — `verdict` is always `needs-review`. |
@@ -100,7 +101,7 @@ follow them too, so callers can handle all of them identically:
   per run**, so a filename cannot disagree with the header inside it. Without an
   injected clock, timestamped output is untestable and time-derived dedup keys
   cannot be exercised at all. One documented exception:
-  `update-lib-docs/lib_inventory.py` keeps `--today YYYY-MM-DD`, because it
+  `lib_inventory.py` keeps `--today YYYY-MM-DD`, because it
   stamps nothing — the date is only compared against a doc's `Last Updated`
   for staleness — and that strict format is pinned by its tests. The exception
   is written down here on purpose; an undocumented carve-out is what the
@@ -145,8 +146,8 @@ Exactly three clauses have a documented exception:
 | Clause | Exception | Why |
 |--------|-----------|-----|
 | Exactly one JSON object on stdout | `checkpointing/checkpoint.py`'s success path prints a human-readable report | It generates files, and the report says what it wrote. `--json` gives callers the machine-readable form. |
-| Injectable clock `--now ISO8601` | `update-lib-docs/lib_inventory.py` keeps `--today YYYY-MM-DD` | It stamps nothing; the date is an *input* it compares against, and the strict format is pinned by its tests. |
-| Standard library only | A TOML reader (`catchup/collect_repo_state.py`, `start-project/detect_stack.py`, `update-lib-docs/lib_inventory.py`) may import `tomli` as the `tomllib` fallback, only inside a `try` whose handler catches `ImportError` | Python 3.10, the supported floor, has no `tomllib`. Without `tomli` the script reports `TOML parsing needs Python 3.11+ or the tomli package` and degrades instead of crashing, so it still runs wherever `python3` does. Any other third-party import, guarded or not, still fails. |
+| Injectable clock `--now ISO8601` | `lib_inventory.py` keeps `--today YYYY-MM-DD` | It stamps nothing; the date is an *input* it compares against, and the strict format is pinned by its tests. |
+| Standard library only | A TOML reader (`catchup/collect_repo_state.py`, `start-project/detect_stack.py`, `lib_inventory.py`) may import `tomli` as the `tomllib` fallback, only inside a `try` whose handler catches `ImportError` | Python 3.10, the supported floor, has no `tomllib`. Without `tomli` the script reports `TOML parsing needs Python 3.11+ or the tomli package` and degrades instead of crashing, so it still runs wherever `python3` does. Any other third-party import, guarded or not, still fails. |
 
 **A further carve-out requires an entry in the template repository's design
 log** (`TEMPLATE_DESIGN_LOG.md`, which is not installed downstream), in the

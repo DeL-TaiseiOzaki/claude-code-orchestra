@@ -34,7 +34,7 @@ The declared and locked versions are facts with one correct answer, so read
 them instead of asking the web:
 
 ```bash
-python3 .claude/skills/update-lib-docs/lib_inventory.py --library "$ARGUMENTS"
+python3 .claude/skills/_shared/lib_inventory.py --library "$ARGUMENTS"
 ```
 
 The `dependencies` array carries `{name, declared_spec, declared_in,

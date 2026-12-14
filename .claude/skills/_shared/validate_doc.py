@@ -23,7 +23,7 @@ the root ``AGENTS.md``: its reference is the shipped skeleton
 ``start-project/references/agents-skeleton.md``. A contract may additionally
 require machine-readable metadata lines (``lib-doc`` requires the
 ``> **Last Updated**:`` / ``> **Version Checked**:`` blockquote that
-``update-lib-docs/lib_inventory.py`` parses); those are reported in
+``lib_inventory.py`` parses); those are reported in
 ``metadata_missing``.
 
 Usage:
