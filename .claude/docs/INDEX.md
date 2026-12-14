@@ -28,7 +28,7 @@
 | Mutable agent state           | project-owned         | `.claude/STATE.md`                            | Repository identity and cross-session working state |
 | Main-agent change runbook     | normative             | `.claude/docs/change_main.md`                      | On-demand procedure for changing the main runtime |
 | Project documentation        | project-owned         | `.claude/docs/`                               | Design, research, reviews, and library notes |
-| Approved plans                | project-owned         | `.claude/docs/plans/`                         | `/plan` output, consumed by `/team-execute` |
+| Approved plans                | project-owned         | `.claude/docs/plans/`                         | `/plan-doc` output, consumed by `/team-execute` |
 | Consistency checker           | tooling               | `scripts/check.sh`                            | Validates cross-file coherence     |
 
 ## Related Canonical Files (outside .claude/docs/)
