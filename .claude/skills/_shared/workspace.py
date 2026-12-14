@@ -46,7 +46,7 @@ SKILL_CHOICES = (
     "spike",
     "troubleshoot",
     "team-execute",
-    "plan",
+    "plan-doc",
     "research-lib",
     "design-tracker",
 )
@@ -110,7 +110,7 @@ PATH_TEMPLATES: dict[str, dict[str, str]] = {
         "diff_file": ".claude/logs/review-diff-{slug}.patch",
         "team_dir": _TEAM_DIR,
     },
-    "plan": {
+    "plan-doc": {
         "plan_doc": ".claude/docs/plans/{slug}.md",
     },
     "research-lib": {
@@ -133,7 +133,7 @@ REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     # Review dimensions are chosen per change, so no review report is required
     # by default: the skill passes --require for each dimension it reviewed.
     "team-execute": (),
-    "plan": ("plan_doc",),
+    "plan-doc": ("plan_doc",),
     "research-lib": ("lib_doc",),
     "design-tracker": ("design_input",),
 }

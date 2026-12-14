@@ -1150,7 +1150,7 @@ def test_consistency_check_fails_a_skill_md_of_16384_bytes_or_more(
     target = tmp_path / "project"
     init_git_repo(target)
     assert run_install(target).returncode == 0
-    skill_md = target / ".claude/skills/plan/SKILL.md"
+    skill_md = target / ".claude/skills/plan-doc/SKILL.md"
 
     skill_md.write_bytes(b"x" * 16383)
     under = run_check(target)
@@ -1161,4 +1161,4 @@ def test_consistency_check_fails_a_skill_md_of_16384_bytes_or_more(
     at_limit = run_check(target)
     assert at_limit.returncode == 1
     assert "FAIL: SKILL.md size limit" in at_limit.stdout
-    assert ".claude/skills/plan/SKILL.md is 16384 bytes" in at_limit.stdout
+    assert ".claude/skills/plan-doc/SKILL.md is 16384 bytes" in at_limit.stdout

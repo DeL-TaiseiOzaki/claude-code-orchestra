@@ -99,7 +99,7 @@ Use the canonical workflows in `.claude/skills/`:
 
 - Project context: `context-loader` (unfamiliar area or resumed work),
   `start-project`, `design-tracker`, `checkpointing`, `catchup`.
-- Delivery: `feature`, `plan`, `tdd`, `team-execute`, `troubleshoot`,
+- Delivery: `feature`, `plan-doc`, `tdd`, `team-execute`, `troubleshoot`,
   `scoped-refactor`.
 - Investigation: `spike`, `research-lib`, `update-lib-docs`.
 - CLI plug-ins: `codex-system` (Codex), `antigravity-system` (Antigravity).

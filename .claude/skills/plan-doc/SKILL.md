@@ -1,5 +1,5 @@
 ---
-name: plan
+name: plan-doc
 description: Write an implementation plan for a feature or task to .claude/docs/plans/{slug}.md, checked against the plan-doc contract and approved by the user, ready to hand to /team-execute. Use when the user wants only a written plan before coding; /feature produces its own plan as part of scoping, design, and implementation.
 disable-model-invocation: true
 ---
@@ -24,7 +24,7 @@ raw wording, which the Language Protocol keeps out of paths:
 
 ```bash
 python3 .claude/skills/_shared/workspace.py \
-  --skill plan --title "<short English title>" --create
+  --skill plan-doc --title "<short English title>" --create
 ```
 
 The JSON on stdout carries `slug` and `paths.plan_doc`
@@ -164,7 +164,7 @@ JSON and add the section.
 **Gate 2 — the artifact exists and is not empty:**
 
 ```bash
-python3 .claude/skills/_shared/workspace.py --skill plan --slug {slug} --verify
+python3 .claude/skills/_shared/workspace.py --skill plan-doc --slug {slug} --verify
 ```
 
 Exit `0` the plan document exists and is non-empty; exit `2` it is missing or

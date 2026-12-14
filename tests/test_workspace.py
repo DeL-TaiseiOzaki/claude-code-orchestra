@@ -18,7 +18,7 @@ ALL_SKILLS = (
     "spike",
     "troubleshoot",
     "team-execute",
-    "plan",
+    "plan-doc",
     "research-lib",
 )
 TEAM_SKILLS = ("feature", "spike", "troubleshoot", "team-execute")
@@ -105,7 +105,7 @@ def test_required_keys_match_spec() -> None:
         "spike": ("brief", "research", "feasibility", "report"),
         "troubleshoot": ("bug_report", "context", "root_cause", "impact"),
         "team-execute": (),
-        "plan": ("plan_doc",),
+        "plan-doc": ("plan_doc",),
         "research-lib": ("lib_doc",),
         "design-tracker": ("design_input",),
     }
@@ -236,7 +236,9 @@ def test_paths_match_spec_table_for_team_execute(tmp_path: Path) -> None:
 
 
 def test_paths_match_spec_table_for_plan(tmp_path: Path) -> None:
-    data = parsed(run_workspace(tmp_path, "--skill", "plan", "--title", "Auth Rework"))
+    data = parsed(
+        run_workspace(tmp_path, "--skill", "plan-doc", "--title", "Auth Rework")
+    )
     assert data["paths"] == {"plan_doc": ".claude/docs/plans/auth-rework.md"}
     assert data["dirs"] == [".claude/docs/plans"]
 
@@ -381,7 +383,7 @@ def test_invalid_teammate_is_rejected(tmp_path: Path, bad: str) -> None:
 
 def test_teammate_is_rejected_for_a_teamless_skill(tmp_path: Path) -> None:
     result = run_workspace(
-        tmp_path, "--skill", "plan", "--slug", "p", "--teammate", "backend"
+        tmp_path, "--skill", "plan-doc", "--slug", "p", "--teammate", "backend"
     )
     assert result.returncode == 1, result.stderr
     assert "team" in parsed(result)["error"]
