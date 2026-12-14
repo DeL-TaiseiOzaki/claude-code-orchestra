@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / ".claude" / "skills" / "update-lib-docs" / "lib_inventory.py"
+SCRIPT = REPO_ROOT / ".claude" / "skills" / "_shared" / "lib_inventory.py"
 
 
 def run_inventory(

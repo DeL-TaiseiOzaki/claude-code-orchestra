@@ -1,6 +1,6 @@
 ---
 name: checkpointing
-description: Save session activity, rebuild rolling PROGRESS.md, and compact stale working blocks in .claude/STATE.md.
+description: Save session activity, rebuild rolling PROGRESS.md, and compact stale working blocks in .claude/STATE.md. Use at the end of a session or before a break; it writes the records that context-loader and /catchup later read.
 metadata:
   short-description: Full session checkpoint and shared-state compaction
 ---

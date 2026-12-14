@@ -6,7 +6,9 @@ description: |
   project rules, skill catalog, DESIGN.md, research & library notes,
   checkpoints, agent-team logs) and synthesizes a GUIDE.md at the
   repository root summarizing what has been worked on, why, and how
-  to resume work.
+  to resume work. Use to onboard or after a long gap; for the context of
+  one task use context-loader, and to record the current session use
+  /checkpointing.
 metadata:
   short-description: Produce GUIDE.md summarizing past work for new/returning contributors
 ---

@@ -145,7 +145,7 @@ def test_bad_argument_never_writes_a_log_into_the_real_repo() -> None:
 
 def test_no_gates_is_a_contract_violation(tmp_path: Path) -> None:
     """The defect this closes: a project where no gate can run reported
-    exit 0, so `simplify` could edit code and declare done having verified
+    exit 0, so `scoped-refactor` could edit code and declare done having verified
     nothing."""
     result = run_verify("--project-root", str(tmp_path))
     payload = payload_of(result)

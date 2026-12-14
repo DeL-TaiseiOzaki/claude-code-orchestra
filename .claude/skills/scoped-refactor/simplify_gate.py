@@ -2,7 +2,7 @@
 """Bracket a refactor with the quality gates, so "I did not change behaviour"
 and "I did not widen the scope" become checkable instead of asserted.
 
-``simplify`` used to run ``verify.sh`` once, *after* the edits. A gate that was
+``scoped-refactor`` (formerly ``simplify``) used to run ``verify.sh`` once, *after* the edits. A gate that was
 already red then looked exactly like a regression the refactor had just
 introduced, and nothing at all enumerated the files touched — so the skill's two
 promises ("don't change behavior", "refactoring only") had no evidence behind

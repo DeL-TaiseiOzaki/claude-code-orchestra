@@ -97,7 +97,7 @@ def test_collect_env_without_toml_support_reports_a_warning(
 def test_load_toml_without_toml_support_returns_an_error_not_a_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = load_script(SKILLS / "update-lib-docs" / "lib_inventory.py")
+    module = load_script(SKILLS / "_shared" / "lib_inventory.py")
     monkeypatch.setattr(module, "tomllib", None)
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text('[project]\nname = "demo"\n', encoding="utf-8")
@@ -113,7 +113,7 @@ def test_lib_inventory_main_without_toml_support_reports_manifest_error(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = load_script(SKILLS / "update-lib-docs" / "lib_inventory.py")
+    module = load_script(SKILLS / "_shared" / "lib_inventory.py")
     monkeypatch.setattr(module, "tomllib", None)
     (tmp_path / "pyproject.toml").write_text(
         '[project]\ndependencies = ["duckdb"]\n', encoding="utf-8"

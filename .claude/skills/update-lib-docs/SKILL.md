@@ -18,7 +18,7 @@ version the project declares and locks, and cross-checks declared
 dependencies:
 
 ```bash
-python3 .claude/skills/update-lib-docs/lib_inventory.py \
+python3 .claude/skills/_shared/lib_inventory.py \
   [--stale-days N] [--today YYYY-MM-DD] [--library NAME] [--project-root DIR]
 ```
 

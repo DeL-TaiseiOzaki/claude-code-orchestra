@@ -519,9 +519,16 @@ Implements using the Red-Green-Refactor cycle.
 3. Minimal implementation (Green)
 4. Refactoring (Refactor)
 
-#### `/simplify` — Code Refactoring
+#### `/scoped-refactor` — Code Refactoring
 
-Simplifies code and improves readability.
+Refactors the files you name for readability without changing behaviour:
+`simplify_gate.py` records a gate baseline and the declared scope before any
+edit, then reports regressions and out-of-scope changes. Renamed from
+`/simplify`, which replaced Claude Code's bundled `/simplify` skill.
+
+```
+/scoped-refactor src/parser.py
+```
 
 #### `/troubleshoot` — Error Diagnosis & Fix Planning
 
