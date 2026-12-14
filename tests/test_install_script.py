@@ -1140,3 +1140,25 @@ def test_consistency_check_requires_the_skeleton_in_the_manifest_only_where_it_e
     assert unlisted.returncode == 1
     assert "is not listed in scripts/bootstrap-template-blobs.txt" in unlisted.stdout
     assert listed.returncode == 0, listed.stdout + listed.stderr
+
+
+def test_consistency_check_fails_a_skill_md_of_16384_bytes_or_more(
+    tmp_path: Path,
+) -> None:
+    """A SKILL.md is loaded whole when its skill runs, so check.sh holds every
+    installed skill under 16384 bytes; detail belongs in its references/."""
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    skill_md = target / ".claude/skills/plan/SKILL.md"
+
+    skill_md.write_bytes(b"x" * 16383)
+    under = run_check(target)
+    assert under.returncode == 0, under.stdout + under.stderr
+    assert "PASS: SKILL.md size limit" in under.stdout
+
+    skill_md.write_bytes(b"x" * 16384)
+    at_limit = run_check(target)
+    assert at_limit.returncode == 1
+    assert "FAIL: SKILL.md size limit" in at_limit.stdout
+    assert ".claude/skills/plan/SKILL.md is 16384 bytes" in at_limit.stdout
