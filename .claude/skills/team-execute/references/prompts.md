@@ -127,3 +127,12 @@ For a bug investigation rather than a change review, spawn 3-5 teammates with
 different hypotheses about the cause and have them try to disprove each other's
 theories; independent investigators avoid anchoring on the first plausible
 explanation.
+
+## Workspace JSON
+
+The JSON carries `team_name` and `paths` (`review_security`, `review_quality`,
+`review_tests`, `diff_file`, `team_dir`). Adding `--teammate NAME` returns a
+`work_log` path inside `team_dir` for that teammate. Take every `{team-name}`
+and output path below verbatim from this JSON; never re-derive one by hand,
+because the validators, `/checkpointing`, and later phases find the files by
+exactly these slug-keyed paths.

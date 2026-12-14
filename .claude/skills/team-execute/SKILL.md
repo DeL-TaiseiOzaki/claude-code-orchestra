@@ -86,12 +86,9 @@ python3 .claude/skills/_shared/workspace.py \
   --skill team-execute --slug {slug} --create
 ```
 
-The JSON carries `team_name` and `paths` (`review_security`, `review_quality`,
-`review_tests`, `diff_file`, `team_dir`). Adding `--teammate NAME` returns a
-`work_log` path inside `team_dir` for that teammate. Take every `{team-name}`
-and output path below verbatim from this JSON; never re-derive one by hand,
-because the validators, `/checkpointing`, and later phases find the files by
-exactly these slug-keyed paths.
+Use every `{team-name}` and path below verbatim from its JSON, never
+re-derived by hand (keys, `--teammate NAME`, and why:
+`references/prompts.md` § Workspace JSON).
 
 ### Size the Team
 
@@ -99,13 +96,9 @@ Give each owner a set of files nobody else edits, and keep dependent work with
 one owner or sequence it. Divide by the context each part needs — a module with
 its tests, one feature across its layers — not by a fixed roster of roles.
 
-Parallel teammates pay when the plan has parts with disjoint files and
-interfaces the plan already fixes, and each part is large enough to repay a
-teammate reading its context from scratch. Use fewer owners, down to the lead
-alone, when parts share files or a still-moving interface, when the change is
-small, or when coordination messages would outnumber the edits. Tests usually
-belong to the owner of the code they exercise; a separate test owner pays when
-the test work is large and written against an interface the plan fixes.
+Parallel owners pay only when the parts have disjoint files, interfaces the
+plan fixes, and enough work to repay a cold start; when fewer owners do, and
+where tests belong: `references/coordination.md` § Sizing.
 
 The lead may take a workstream itself; it still owns integration and the gates.
 
@@ -368,12 +361,10 @@ synthesizing (`references/gates.md` § Workspace artifact check).
 
 Read the reports for the reviewed dimensions and merge duplicate findings.
 
-| Priority | Criteria | Action |
-|----------|----------|--------|
-| **Critical** | Security vulnerabilities, data loss risk | Fix before merge |
-| **High** | Bugs, missing tests for changed behaviour, type errors | Fix before merge unless the user accepts the risk |
-| **Medium** | Code quality, naming, patterns | Fix if time allows |
-| **Low** | Style, minor improvements | Track for later |
+Rank each finding Critical (security, data loss) / High (bugs, untested
+changed behaviour) — both fixed before merge unless the user accepts the risk —
+then Medium / Low; criteria and actions: `references/reports.md` §
+Prioritization.
 
 ---
 

@@ -55,3 +55,12 @@ Proceed to Phase 2: REVIEW
 ---
 Shall we proceed with fixes?
 ```
+
+## Prioritization (Step 2-3)
+
+| Priority | Criteria | Action |
+|----------|----------|--------|
+| **Critical** | Security vulnerabilities, data loss risk | Fix before merge |
+| **High** | Bugs, missing tests for changed behaviour, type errors | Fix before merge unless the user accepts the risk |
+| **Medium** | Code quality, naming, patterns | Fix if time allows |
+| **Low** | Style, minor improvements | Track for later |
