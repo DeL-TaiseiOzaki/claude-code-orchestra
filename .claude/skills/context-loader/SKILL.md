@@ -1,6 +1,6 @@
 ---
 name: context-loader
-description: Find the project context a task depends on (working state, recent checkpoints, design decisions, library notes) when starting unfamiliar work or resuming after a break. Reports what exists and what is missing, so only what the task needs gets read. It writes nothing: /catchup builds a whole-project GUIDE.md, and /checkpointing records the current session.
+description: Find the project context a task depends on (working state, recent checkpoints, design decisions, library notes) when starting unfamiliar work or resuming after a break. Reports what exists and what is missing, so only what the task needs gets read. It writes nothing; /catchup builds a whole-project GUIDE.md, and /checkpointing records the current session.
 ---
 
 # Context Loader Skill

@@ -387,7 +387,7 @@ reached through a symlink.
 ├── tests/                      # Contract tests for the template's own scripts and docs
 │
 └── scripts/
-    ├── check.sh                # Contract, bootstrap, version-free model policy, plug-in profile, tier coherence, and SKILL.md size (< 16384 bytes) checker
+    ├── check.sh                # Contract, bootstrap, version-free model policy, plug-in profile, tier coherence, SKILL.md size (< 16384 bytes), and frontmatter checker
     ├── install.sh              # Conflict-aware installer for existing projects
     └── update.sh               # Template update script
 ```

@@ -1162,3 +1162,31 @@ def test_consistency_check_fails_a_skill_md_of_16384_bytes_or_more(
     assert at_limit.returncode == 1
     assert "FAIL: SKILL.md size limit" in at_limit.stdout
     assert ".claude/skills/plan-doc/SKILL.md is 16384 bytes" in at_limit.stdout
+
+
+def test_consistency_check_fails_an_unquoted_frontmatter_value_with_a_colon(
+    tmp_path: Path,
+) -> None:
+    """An unquoted description containing ": " is a YAML parse error, and a
+    runtime that cannot parse the frontmatter loads the skill without it."""
+    target = tmp_path / "project"
+    init_git_repo(target)
+    assert run_install(target).returncode == 0
+    skill_md = target / ".claude/skills/plan-doc/SKILL.md"
+    body = "\n# Plan\n"
+
+    skill_md.write_text(
+        '---\nname: plan-doc\ndescription: "Writes nothing: quoted is fine."\n---\n'
+        + body
+    )
+    quoted = run_check(target)
+    assert quoted.returncode == 0, quoted.stdout + quoted.stderr
+    assert "PASS: Frontmatter plain scalars" in quoted.stdout
+
+    skill_md.write_text(
+        "---\nname: plan-doc\ndescription: Writes nothing: /catchup does.\n---\n" + body
+    )
+    unquoted = run_check(target)
+    assert unquoted.returncode == 1
+    assert "FAIL: Frontmatter plain scalars" in unquoted.stdout
+    assert ".claude/skills/plan-doc/SKILL.md line 3" in unquoted.stdout
