@@ -587,6 +587,40 @@ check_skill_md_size() {
 check "SKILL.md size limit" check_skill_md_size
 
 # --------------------------------------------------------------------------
+# 11. Frontmatter plain scalars
+# --------------------------------------------------------------------------
+# An unquoted `name:` or `description:` value that contains ": " or " #", or
+# ends with ":", is not the string it looks like: YAML reads a nested mapping
+# (a parse error) or a comment (a silently truncated description). A runtime
+# that cannot parse the frontmatter loads the skill or agent without it.
+check_frontmatter_scalars() {
+    local ok=true
+    local doc hits
+    while IFS= read -r doc; do
+        [[ -z "${doc}" ]] && continue
+        hits=$(awk '
+            NR == 1 { if ($0 != "---") exit; next }
+            $0 == "---" { exit }
+            /^(name|description):[ \t]/ {
+                value = $0
+                sub(/^[a-z]+:[ \t]+/, "", value)
+                if (value ~ /^["\047>|]/) next
+                if (value ~ /: / || value ~ /:$/ || value ~ / #/) print "line " NR
+            }
+        ' "${doc}")
+        if [[ -n "${hits}" ]]; then
+            echo "  ${doc#"${ROOT}/"} ${hits//$'\n'/, }: unquoted frontmatter value contains ': ' or ' #'; reword or quote it"
+            ok=false
+        fi
+    done < <(
+        find "${ROOT}/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | sort
+        find "${ROOT}/.claude/agents" -maxdepth 1 -name '*.md' 2>/dev/null | sort
+    )
+    ${ok}
+}
+check "Frontmatter plain scalars" check_frontmatter_scalars
+
+# --------------------------------------------------------------------------
 # Summary
 # --------------------------------------------------------------------------
 echo ""
