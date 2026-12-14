@@ -3,7 +3,7 @@
 patch, and the lint/coverage snapshot that goes with it.
 
 Port of the former ``team-execute/gather_diff.sh``, moved into ``_shared/``
-because ``simplify`` needs the same file list to prove it stayed inside its
+because ``scoped-refactor`` needs the same file list to prove it stayed inside its
 declared scope, and a skill may depend on ``_shared/`` but never on another
 skill's directory.
 

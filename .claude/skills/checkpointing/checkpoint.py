@@ -1224,7 +1224,7 @@ A "skill" is a repeatable workflow pattern that can be triggered by specific phr
 
 3. **Check against existing skills** in `.claude/skills/`:
    - feature, team-execute, spike, plan, tdd
-   - simplify, codex-system, design-tracker, checkpointing
+   - scoped-refactor, codex-system, design-tracker, checkpointing
    - research-lib, update-lib-docs, catchup, start-project, troubleshoot
    - If pattern matches an existing skill, note it but still report
 

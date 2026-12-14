@@ -401,7 +401,7 @@ SUCCESS_EXEMPT: dict[Path, str] = {
     # Needs a git history with a non-empty diff.
     SKILLS_DIR / "_shared" / "gather_diff.py": "tests/test_gather_diff.py",
     SKILLS_DIR / "_shared" / "verify_delegation.py": "tests/test_verify_delegation.py",
-    SKILLS_DIR / "simplify" / "simplify_gate.py": "tests/test_simplify_gate.py",
+    SKILLS_DIR / "scoped-refactor" / "simplify_gate.py": "tests/test_simplify_gate.py",
     # Needs a real test run / a complete agent bootstrap to succeed.
     SKILLS_DIR / "_shared" / "run_tests.py": "tests/test_run_tests.py",
     SKILLS_DIR / "start-project" / "detect_stack.py": "tests/test_detect_stack.py",

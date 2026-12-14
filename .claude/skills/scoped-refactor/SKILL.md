@@ -1,10 +1,10 @@
 ---
-name: simplify
+name: scoped-refactor
 description: Refactor the given files for readability without changing behaviour or widening scope. simplify_gate.py records a gate baseline and the declared scope before any edit, then reports regressions and out-of-scope changes after. Produces the refactor and a report of what changed and how it was verified. Use when the user asks to simplify or refactor specific code.
 disable-model-invocation: true
 ---
 
-# Simplify Code
+# Scoped Refactor
 
 Simplify and refactor $ARGUMENTS.
 
@@ -38,7 +38,7 @@ is reported as `out_of_scope_files` and fails Step 2.
 ## Step 0: Record the Baseline (before any edit)
 
 ```bash
-python3 .claude/skills/simplify/simplify_gate.py --phase before \
+python3 .claude/skills/scoped-refactor/simplify_gate.py --phase before \
   --scope {target file or dir} [--scope {another}] [--base main]
 ```
 
@@ -95,7 +95,7 @@ with the lead.
 ## Step 2: Verify Against the Baseline
 
 ```bash
-python3 .claude/skills/simplify/simplify_gate.py --phase after
+python3 .claude/skills/scoped-refactor/simplify_gate.py --phase after
 ```
 
 The scope and base ref are read back from the baseline, so they cannot drift

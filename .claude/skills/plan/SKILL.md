@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Write an implementation plan for a feature or task to .claude/docs/plans/{slug}.md, checked against the plan-doc contract and approved by the user, ready to hand to /team-execute. Use when the user wants to plan before coding.
+description: Write an implementation plan for a feature or task to .claude/docs/plans/{slug}.md, checked against the plan-doc contract and approved by the user, ready to hand to /team-execute. Use when the user wants only a written plan before coding; /feature produces its own plan as part of scoping, design, and implementation.
 disable-model-invocation: true
 ---
 

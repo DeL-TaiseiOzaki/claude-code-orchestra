@@ -1,6 +1,6 @@
-"""Behaviour tests for simplify/simplify_gate.py.
+"""Behaviour tests for scoped-refactor/simplify_gate.py.
 
-``simplify`` used to run ``verify.sh`` once, after the edits, so a gate that was
+``scoped-refactor`` (formerly ``simplify``) used to run ``verify.sh`` once, after the edits, so a gate that was
 already red was indistinguishable from a regression the refactor had just
 introduced — and nothing enumerated the changed files, so "refactoring only, no
 scope creep" had no evidence behind it. These tests pin both halves: the
@@ -24,7 +24,7 @@ from types import ModuleType
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / ".claude" / "skills" / "simplify" / "simplify_gate.py"
+SCRIPT = REPO_ROOT / ".claude" / "skills" / "scoped-refactor" / "simplify_gate.py"
 BASELINE = Path(".claude") / "logs" / "simplify-baseline.json"
 
 
