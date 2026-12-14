@@ -68,7 +68,10 @@ independent model is likely to catch what you would miss:
 Write the prompt to a file, then invoke the wrapper. Analysis consults pass
 `--sandbox read-only`; only the Phase 2 prototype run writes.
 
-`.claude/skills/_shared/codex_consult.py` exits 0 when Codex answered normally, 2 if the Codex CLI is not installed, 3 if Codex failed or timed out -- check the JSON `ok` field and read `response_file` for the answer (`error`/`stderr_file` explain a failure). Every Codex consultation in this skill follows this same write-prompt-then-invoke pattern. Exit 2 or 3 does not block the spike: do that analysis yourself and note that the consult did not run. Flags, sandbox modes, and the CLI version note are in the codex-system skill.
+Exit codes of `.claude/skills/_shared/codex_consult.py` and how to read its
+answer: `references/codex-prompts.md` § Calling the wrapper. Exit 2 or 3 does
+not block the spike: do that analysis yourself and note that the consult did
+not run.
 
 ---
 
@@ -82,7 +85,7 @@ Resolve this spike's deterministic workspace once. The title becomes file and di
 python3 .claude/skills/_shared/workspace.py --skill spike --title "{short English title}" --create
 ```
 
-This prints one JSON object: `slug`, `team_name`, and `paths` (`brief`, `research`, `feasibility`, `report`, `prototype_dir`, `team_dir`). Exit 0 resolved/created; 1 bad args; 2 applies only to `--verify` (used later in Phase 3); 3 the workspace directories could not be created. Use `{slug}`, `{team_name}`, and every `paths.*` value from this JSON verbatim for the rest of this skill -- do not re-derive them by hand in a later phase.
+This prints one JSON object: `slug`, `team_name`, and `paths` (`brief`, `research`, `feasibility`, `report`, `prototype_dir`, `team_dir`). Use `{slug}`, `{team_name}`, and every `paths.*` value from this JSON verbatim for the rest of this skill -- do not re-derive them by hand in a later phase.
 
 ### Step 1: Agree the Parameters with the User
 
@@ -109,32 +112,7 @@ Optional Codex consult -- when the question is far from what the codebase and
 your own knowledge can frame, or a missed sub-question would be costly (see
 "When Codex Adds Value"):
 
-```text
-Objective: Decompose this spike question into a structured investigation plan.
-Context:
-- Spike question: {question/hypothesis from user}
-- Investigation mode: {RESEARCH-ONLY or PROTOTYPE}
-- Time budget: {time budget}
-- Success criteria: {user's success criteria}
-- Project context: {why this matters, what decision depends on it}
-Constraints:
-- Break the question into concrete sub-questions that can be independently investigated
-- For each sub-question, specify what evidence would confirm or deny it
-- Identify the critical path (which sub-question is most decisive)
-- Suggest the investigation approach for each sub-question
-- Keep the plan achievable within the time budget
-Output format:
-## Question Decomposition
-## Sub-questions (ranked by decisiveness)
-## Evidence Needed (per sub-question)
-## Investigation Approach
-## Critical Path (which finding would short-circuit the spike)
-## Risk of Inconclusive Result
-```
-
-```bash
-python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-spike-decomposition.md --label spike-decomposition --sandbox read-only
-```
+Prompt and command: `references/codex-prompts.md` § Question decomposition.
 
 ### Step 3: Write the Spike Brief
 
@@ -144,11 +122,8 @@ Combine the agreed parameters and the decomposition into a Spike Brief following
 python3 .claude/skills/_shared/validate_doc.py --contract spike-brief --file {paths.brief}
 ```
 
-`references/brief-template.md` is the single source of truth for the required
-sections; the `spike-brief` contract is pinned to that template by
-`tests/test_validate_doc.py`. Exit 0 means every required section is present;
-exit 2 means one is missing and the JSON `sections_missing` names it; exit 1
-means the file does not exist. Fill the gap before Phase 2.
+Fill any missing section before Phase 2; exit codes:
+`references/gates.md` § Spike brief.
 
 The brief carries the time budget, the success criteria, and the sub-questions
 that Phase 3 scores the evidence against, and `{paths.brief}` is in
@@ -197,123 +172,21 @@ subagent task (`general-purpose-opus` has WebSearch/WebFetch), not a team.
 
 ### Agent Team Option
 
-Divide the team by the context each thread needs. One common split, as an
-example rather than a fixed roster:
-
-| Teammate | Owns | Writes |
-|----------|------|--------|
-| Researcher | External evidence (WebSearch/WebFetch) | `{paths.research}`; log `{paths.team_dir}researcher.md` |
-| Feasibility Analyst | Codebase compatibility, risks, the prototype | `{paths.feasibility}`; log `{paths.team_dir}feasibility-analyst.md` |
-
-Create an agent team named `{team_name}` and give each teammate:
-
-- the slug, the brief at `{paths.brief}`, the sub-questions it owns, and its
-  output file and log path;
-- the deadline from the brief, and to write up what it has -- open questions
-  marked UNKNOWN -- when the deadline arrives rather than run past it;
-- which teammate to message when a finding changes that teammate's scope
-  (e.g. research finds a database allows a single writer: a blocker the
-  feasibility analysis must address, which sends research after
-  write-queuing support);
-- the pointer to "When Codex Adds Value" in `.claude/skills/spike/SKILL.md`,
-  and the work log requirement below.
-
-**Work log.** Each teammate writes its log once its tasks are complete, to
-`{paths.team_dir}{teammate-name}.md`, per the shared format
-`.claude/skills/_shared/work-log-format.md`. Keep all five core sections,
-`## Tasks Completed` included -- the Lead validates the logs with
-`validate_doc.py --contract work-log`, which rejects a log that drops one, and
-`/checkpointing` embeds them. Role-specific sections go between
-`## Tasks Completed` and `## Communication with Teammates`, in this order for
-the example roles (another split picks sections that fit its thread):
-
-- `researcher.md`: `## Sources Consulted` (source: what was found),
-  `## Evidence Collected (per sub-question)` (FOR / AGAINST),
-  `## Key Findings` (finding: relevance to the spike question).
-- `feasibility-analyst.md`: `## Sub-question Assessments` (verdict and key
-  reasoning), `## Codex Consultations` (question: key insight, or `None`),
-  `## Architecture Compatibility`, `## Risks Identified` (likelihood x impact,
-  mitigation), and `## Prototype Results (if applicable)` -- what was tested,
-  the result, and both acceptance-check outcomes
-  (`workspace --require prototype_dir` exit code; `verify_delegation`
-  `out_of_scope_files`, or none).
+Divide the team by the context each thread needs. The example split
+(Researcher and Feasibility Analyst), what each teammate is given (the brief
+path, its sub-questions, its output and log paths, the deadline, whom to
+message), and the work-log sections are in `references/team.md`. Each
+teammate writes up what it has, open questions marked UNKNOWN, when the
+deadline arrives rather than running past it.
 
 ### Optional Codex Consults
 
 Use these when one of the conditions in "When Codex Adds Value" holds for the
 thread at hand; otherwise the owner of the thread does the analysis itself.
 
-**Feasibility of one sub-question:**
-
-```text
-Objective: Assess technical feasibility of {sub-question}.
-Context:
-- Spike question: {main question}
-- Sub-question: {specific sub-question}
-- Known constraints: {from research findings and project context}
-- Current architecture: {relevant architecture details}
-Constraints:
-- Evaluate against the success criteria defined in the Spike Brief
-- Consider both theoretical feasibility and practical implementation
-- Identify hard blockers vs soft challenges
-Output format:
-## Feasibility Verdict (FEASIBLE / PARTIALLY_FEASIBLE / NOT_FEASIBLE / UNKNOWN)
-## Evidence and Reasoning
-## Hard Blockers (if any)
-## Soft Challenges
-## Effort Estimate (if feasible)
-```
-
-```bash
-python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-spike-feasibility.md --label spike-feasibility --sandbox read-only
-```
-
-**Architecture compatibility:**
-
-```text
-Objective: Evaluate how {proposed approach} fits with the existing architecture.
-Context:
-- Proposed approach: {description}
-- Current architecture: {relevant patterns, modules, conventions}
-- Integration points: {where the new approach would connect}
-Constraints:
-- Assess alignment with existing patterns and conventions
-- Identify necessary architectural changes
-- Evaluate migration complexity
-Output format:
-## Compatibility Assessment (COMPATIBLE / REQUIRES_CHANGES / INCOMPATIBLE)
-## Alignment with Existing Patterns
-## Required Architectural Changes
-## Migration Complexity (LOW / MEDIUM / HIGH)
-```
-
-```bash
-python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-spike-architecture.md --label spike-architecture --sandbox read-only
-```
-
-**Risks and trade-offs against alternatives:**
-
-```text
-Objective: Identify and evaluate risks of adopting {proposed approach}.
-Context:
-- Proposed approach: {description}
-- Benefits identified: {list}
-- Constraints identified: {list}
-- Alternative approaches: {list}
-Constraints:
-- Categorize risks: technical, operational, maintenance, performance, security
-- Assess likelihood and impact for each risk
-- Compare against alternatives
-Output format:
-## Risks (categorized)
-## Risk Matrix (likelihood x impact)
-## Comparison with Alternatives
-## Mitigation Strategies
-```
-
-```bash
-python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-spike-risk.md --label spike-risk --sandbox read-only
-```
+Prompts and commands for the feasibility of one sub-question, architecture
+compatibility, and risks against alternatives: `references/codex-prompts.md`
+§ Feasibility, architecture compatibility, and risks.
 
 ### Prototype (PROTOTYPE mode)
 
@@ -330,47 +203,14 @@ so it passes `--sandbox danger-full-access` (the wrapper's default, stated
 explicitly so the grant is readable in the command); every analysis consult
 passes `--sandbox read-only`:
 
-```text
-Objective: Build a minimal prototype to validate {specific technical question}.
-Context:
-- Question to validate: {what the prototype tests}
-- Expected behavior: {what success looks like}
-- Scope: THROWAWAY code -- minimal, not production quality
-Constraints:
-- Keep it minimal and test ONE specific thing
-- Document what was validated and the result
-- Place prototype in {paths.prototype_dir} (from Phase 1 Step 0)
-Output format:
-## What Was Tested
-## Prototype Code (with inline comments)
-## Result (VALIDATED / INVALIDATED / INCONCLUSIVE)
-## Evidence
-```
+Prompt and command: `references/codex-prompts.md` § Prototype.
 
-```bash
-python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-spike-prototype.md --label spike-prototype --sandbox danger-full-access
-```
-
-**Acceptance checks after a Codex prototype run.** `ok: true` from the wrapper
-means `codex exec` exited 0 -- nothing more. Per the Guardrails in
-`.claude/rules/cli-contract.md`, the caller runs the acceptance checks; a
-write-enabled delegated CLI is never trusted on its self-report, and nothing
-else stops a stray edit from this run. Run both, in this order:
-
-```bash
-python3 .claude/skills/_shared/workspace.py --skill spike --slug {slug} --verify --require prototype_dir
-python3 .claude/skills/_shared/verify_delegation.py --base HEAD --forbid-outside {paths.prototype_dir}
-```
-
-The first exits 2 when `{paths.prototype_dir}` holds no non-trivial file --
-i.e. Codex reported success and wrote nothing. Read `verify.missing` /
-`verify.empty` to see which key failed.
-The second collects the diff evidence: `deletions`, `placeholders`,
-`weakened_tests`, `out_of_scope_files`. Its `verdict` is always
-`needs-review` -- it reports evidence and never accepts on your behalf. Read
-the payload yourself: any path in `out_of_scope_files` means a throwaway
-prototype wrote outside its directory, and must be reverted before the
-evidence is used.
+**Acceptance checks after a Codex prototype run.** `ok: true` from the wrapper means only that `codex exec` exited 0. Run
+`workspace.py --skill spike --slug {slug} --verify --require prototype_dir`
+(a prototype exists), then `verify_delegation.py --base HEAD --forbid-outside
+{paths.prototype_dir}` (nothing written outside it; revert any
+`out_of_scope_files`). Commands and how to read them:
+`references/prototype-checks.md`.
 
 Record the outcome of both checks under `## Prototype Results` (in
 `{paths.feasibility}`, and in the work log if a team is running), and treat the
@@ -392,11 +232,8 @@ python3 .claude/skills/_shared/validate_doc.py --contract work-log \
   --dir {paths.team_dir} --expect-files {N}
 ```
 
-`{N}` is the number of teammates you spawned. Exit 0 means every log exists and
-satisfies the work-log contract. Exit 2 means either a log is missing
-(`error: "expected N files, found M"` -- without `--expect-files` an empty
-directory would pass) or a log is malformed (`files_failed > 0`, with
-`sections_missing` per file). Resolve it before continuing.
+`{N}` is the number of teammates you spawned; resolve a non-zero exit before
+continuing. Exit codes: `references/gates.md` § Team work logs.
 
 Then read the Phase 1-2 outputs (paths resolved in Phase 1 Step 0):
 - `{paths.brief}` -- Spike Brief: the success criteria to score against
@@ -420,35 +257,7 @@ would be expensive, the evidence is thin or conflicting, or the user asked.
 Give it the evidence rather than your verdict to confirm, and settle any
 disagreement against the evidence before writing the report:
 
-```text
-Objective: Synthesize spike investigation findings and produce a go/no-go recommendation.
-Context:
-- Spike question: {original question}
-- Success criteria: {quoted verbatim from the `Success Criteria` section of {paths.brief}}
-- Research findings: {summary of key findings}
-- Feasibility assessment: {summary of feasibility analysis per sub-question}
-- Risks identified: {summary of risks}
-- Prototype result (if any): {VALIDATED / INVALIDATED / INCONCLUSIVE}
-Constraints:
-- Evaluate each success criterion against the collected evidence
-- Be explicit about confidence level (HIGH / MEDIUM / LOW)
-- If GO, specify key constraints and risks to carry forward
-- If NO-GO, explain the decisive blocker and suggest alternatives
-- If INCONCLUSIVE, specify what additional investigation is needed
-Output format (headings chosen to drop straight into `references/report-template.md`):
-## Success Criteria Evaluation (per criterion, quoting the criterion verbatim)
-## Verdict: GO / NO-GO / INCONCLUSIVE
-## Confidence Level: HIGH / MEDIUM / LOW
-## Decisive Factor
-## If GO: Constraints and Risks to Carry Forward
-## If GO: Recommended Next Skill (/feature — existing or greenfield mode)
-## If NO-GO: Decisive Blocker and Alternatives
-## If INCONCLUSIVE: What Additional Investigation Is Needed
-```
-
-```bash
-python3 .claude/skills/_shared/codex_consult.py --prompt-file .claude/logs/codex/prompt-spike-evaluation.md --label spike-evaluation --sandbox read-only
-```
+Prompt and command: `references/codex-prompts.md` § Evaluation review.
 
 ### Step 3: Save the Report
 
@@ -462,73 +271,16 @@ python3 .claude/skills/_shared/workspace.py --skill spike --slug {slug} --verify
 ```
 
 `references/report-template.md` is the single source of truth for the report's
-required sections; the `spike-report` contract is pinned to that template by
-`tests/test_validate_doc.py`. Do not work from a section list retyped here.
-Exit 0 means every required section is present; exit 2 means one is missing and
-the JSON `sections_missing` names it -- the usual casualty is the section that
-ties the verdict back to the Phase 1 success criteria, and a report without it
-has an unsupported verdict.
-
-The `--verify` call confirms `brief`, `research`, `feasibility`, and `report`
-all exist and are non-trivial; exit 2 means one is missing or empty (read
-`verify.missing` / `verify.empty`). In PROTOTYPE mode add
-`--require prototype_dir`: `prototype_dir` is not required by default, so
-without it a PROTOTYPE spike passes this gate with no prototype on disk. An
-empty directory does not satisfy it. Resolve any gap before Step 4.
+required sections. In PROTOTYPE mode the `--require prototype_dir` call is
+what makes a missing prototype fail the gate. Resolve any gap before Step 4;
+exit codes: `references/gates.md` § Spike report and artifact gate.
 
 ### Step 4: Present to User
 
-Present the spike result to the user:
-
-```markdown
-## Spike Result: {slug}
-
-### Verdict: {GO / NO-GO / INCONCLUSIVE}
-**Confidence**: {HIGH / MEDIUM / LOW}
-
-### Question
-{The original spike question}
-
-### Evidence Summary
-{3-5 bullet points of key research findings}
-
-### Feasibility Assessment
-{3-5 bullet points of key feasibility analysis}
-
-### Risks
-{Top 2-3 risks with likelihood and impact}
-
-### Prototype Result (if applicable)
-{What was tested and what the result was}
-
-### Success Criteria Check
-| Criterion | Met? | Evidence |
-|-----------|------|----------|
-| {criterion} | {YES/NO/PARTIAL} | {brief evidence} |
-
-### Reasoning
-{Why the evidence leads to this verdict; the decisive factor}
-{Codex review outcome, if one was run}
-
-### Next Steps
-**If GO:**
-1. Proceed with `/feature` (existing or greenfield mode) for implementation
-2. Key constraints to carry forward: {list}
-3. Risks to monitor during implementation: {list}
-
-**If NO-GO:**
-1. Decisive blocker: {description}
-2. Alternatives to consider: {list}
-
-**If INCONCLUSIVE:**
-1. Missing evidence: {what we still need}
-2. Consider a follow-up spike with narrower scope
-
----
-Full report saved to: `{paths.report}`
-
-Shall we proceed with the recommended next step?
-```
+Present the verdict, confidence, question, evidence and feasibility summaries,
+risks, prototype result, the success-criteria table, reasoning, and next steps
+in the format of `references/presentation.md`, then ask whether to proceed
+with the recommended next step.
 
 ---
 

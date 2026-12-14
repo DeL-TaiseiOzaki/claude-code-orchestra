@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scripts/check.sh -- Consistency checker for the repository's agent contracts.
 # Validates shared contracts, the root AGENTS.md bootstrap, tier IDs,
-# version-free model policy, CLI plug-in profiles, and updater config.
+# version-free model policy, CLI plug-in profiles, updater config, and the
+# SKILL.md size limit.
 # Exit 0 only if all checks pass.
 set -euo pipefail
 
@@ -561,6 +562,29 @@ check_peer_cli_routing() {
     ${ok}
 }
 check "Peer CLI routing" check_peer_cli_routing
+
+# --------------------------------------------------------------------------
+# 10) Every skill's SKILL.md stays under 16384 bytes. A SKILL.md is loaded
+#     whole when its skill runs; detail read on one branch belongs in that
+#     skill's references/. This covers a project's own skills as well.
+# --------------------------------------------------------------------------
+SKILL_MD_MAX_BYTES=16384
+
+check_skill_md_size() {
+    local ok=true
+    local skill_md size
+    while IFS= read -r skill_md; do
+        [[ -z "${skill_md}" ]] && continue
+        size=$(wc -c < "${skill_md}")
+        size=$((size + 0))
+        if (( size >= SKILL_MD_MAX_BYTES )); then
+            echo "  ${skill_md#"${ROOT}/"} is ${size} bytes (must be under ${SKILL_MD_MAX_BYTES}); move branch-specific detail into its references/"
+            ok=false
+        fi
+    done < <(find "${ROOT}/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | sort)
+    ${ok}
+}
+check "SKILL.md size limit" check_skill_md_size
 
 # --------------------------------------------------------------------------
 # Summary

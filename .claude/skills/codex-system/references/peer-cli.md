@@ -1,0 +1,5 @@
+# Consulting a peer CLI instead of Codex
+
+Detail for `../SKILL.md` § How to Consult.
+
+Claude Code and Antigravity go through `.claude/skills/_shared/cli_consult.py --cli {claude,antigravity} --prompt-file PATH`, unrestricted unless `--read-only` (Claude: plan mode; Antigravity: `--mode plan` plus session deny rules for writes, shell, MCP, and URL fetch/execute — plan mode is a policy rather than a sandbox, so any edit it records fails the call; web search stays available). Antigravity's three routed uses (human-facing report drafts, careful video reading, Japanese polishing) go through the `antigravity-delegate` agent, always read-only; pass out-of-repo media with `--add-dir DIR` (`--resume SESSION` is Claude-only, since `agy` does not restore history in print mode; `--cli-arg` forwards a native flag; default timeout 900 s; the same four exit codes as `codex_consult.py`, listed in `../SKILL.md`). Never shell out to a CLI directly — the wrapper-only rule and the per-callee permission mapping live in `.claude/rules/cli-contract.md`. Codex's sandbox and `--config` semantics stay here because they are Codex-specific; everything cross-CLI is in that rule file.
