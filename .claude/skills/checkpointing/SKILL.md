@@ -25,6 +25,11 @@ Both scripts write nothing without `--apply`. Every default run produces preview
 files under `.claude/logs/` and leaves `PROGRESS.md` and `.claude/STATE.md`
 untouched.
 
+The exact shape of a checkpoint file, `PROGRESS.md`, and `INDEX.md` (required
+headings, frontmatter fields, conditional sections) is in
+`references/formats.md`. Read it when writing the summary or when a contract
+check fails, not on every run.
+
 ## Full Checkpoint
 
 1. Determine the time window from the newest checkpoint, or use all available
