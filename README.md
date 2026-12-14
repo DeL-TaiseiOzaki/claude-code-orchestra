@@ -612,6 +612,14 @@ Scans the repository (git history, AGENTS.md, project rules, skill catalog, DESI
 /catchup
 ```
 
+#### `/context-loader` — Task Context Lookup
+
+Finds the project context a task depends on (working state, recent checkpoints, design decisions, library notes) and reports what exists and what is missing, so only what the task needs gets read. It writes nothing; `/catchup` builds the whole-project guide and `/checkpointing` records the session.
+
+```bash
+/context-loader
+```
+
 ## Development
 
 ### Template Update
